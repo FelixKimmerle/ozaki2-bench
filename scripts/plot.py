@@ -116,15 +116,15 @@ def plot_throughput(timing_rows, gpu_label: str, out_path: Path):
             ax.plot([p["N"] for p in pts], [p["tflops_med"] for p in pts],
                     label=label, color=st["color"], marker=st["marker"],
                     linestyle=st["ls"], linewidth=st["lw"], markersize=5.5)
-            # Annotate largest N
+            # Annotate largest N without colliding with adjacent curves/markers
             if pts:
                 last = pts[-1]
-                # Avoid colliding with the N=8192 marker when the curve slopes downward (e.g., TF32 throttling)
-                # or when hipBLASLt DGEMM sits right on top of rocBLAS DGEMM
-                sloping_down = len(pts) >= 2 and last["tflops_med"] < pts[-2]["tflops_med"] * 0.97
+                sloping_down = len(pts) >= 2 and last["tflops_med"] < pts[-2]["tflops_med"] * 0.995
                 if prec == "fp64" and m == "native_blaslt":
                     xyoff = (2, 8)
                 elif prec == "fp64" and m == "native_blas" and "native_blaslt" in methods:
+                    xyoff = (2, -12)
+                elif prec == "fp32" and m == "native_blas" and "native_blaslt" in methods:
                     xyoff = (2, -12)
                 elif sloping_down:
                     xyoff = (4, -12)
