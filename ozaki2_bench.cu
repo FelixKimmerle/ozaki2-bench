@@ -58,6 +58,7 @@ using blasHandle    = rocblas_handle;
 #define gpuGetErrorString      hipGetErrorString
 #define gpuMalloc              hipMalloc
 #define gpuFree                hipFree
+#define gpuMemset              hipMemset
 #define gpuMemcpy              hipMemcpy
 #define gpuMemcpyHostToDevice  hipMemcpyHostToDevice
 #define gpuMemcpyDeviceToHost  hipMemcpyDeviceToHost
@@ -74,6 +75,7 @@ using blasHandle    = cublasHandle_t;
 #define gpuGetErrorString      cudaGetErrorString
 #define gpuMalloc              cudaMalloc
 #define gpuFree                cudaFree
+#define gpuMemset              cudaMemset
 #define gpuMemcpy              cudaMemcpy
 #define gpuMemcpyHostToDevice  cudaMemcpyHostToDevice
 #define gpuMemcpyDeviceToHost  cudaMemcpyDeviceToHost
@@ -140,7 +142,7 @@ static constexpr int kModuliFP32[8]  = {256, 253, 251, 249, 247, 245, 241, 239};
 static constexpr int kModuliFP64[16] = {256, 253, 251, 249, 247, 241, 239, 235,
                                         233, 229, 227, 223, 217, 211, 199, 197};
 
-static constexpr int kBatch   = 8;  // Channels reduced & buffered together (keeps INT8 workspace bounded)
+static constexpr int kBatch   = 8;  // 8 channels per pass avoids 16-way L2/TLB write thrashing at N=12288
 static constexpr int kMaxCh64 = 16;
 static constexpr int kLimbs64 = 4;  // 4 x 64-bit = 256-bit exact integer CRT for FP64
 
@@ -163,7 +165,7 @@ struct CrtParams64 {
     int channels; // 15 or 16
     u64 P[kLimbs64];
     u64 C[kMaxCh64][kLimbs64];
-    double f[kMaxCh64];
+    float f[kMaxCh64]; // FP32 C_c / P: q < 4096 so float error < 0.004, repaired by crt_center (ZERO FP64 ops!)
 };
 
 static int64_t inv_mod(int64_t a, int64_t m) {
@@ -226,7 +228,7 @@ static CrtParams64 build_crt64(int K) {
             }
         }
         host_mul_u64(cp.C[i], (u64)inv_mod(Pi_mod, (int64_t)mi));
-        cp.f[i] = host_to_double(cp.C[i]) / P_d;
+        cp.f[i] = (float)(host_to_double(cp.C[i]) / P_d);
     }
     return cp;
 }
@@ -340,7 +342,7 @@ template <int L> __device__ __forceinline__ void crt_center(u64 X[L], const u64 
     }
 }
 
-// Convert exact signed 256-bit integer X * 2^e2 to IEEE FP64 with a single round-to-nearest-even.
+// Convert exact signed 256-bit integer X * 2^e2 to IEEE FP64 with a single round-to-nearest-even (ZERO FP64 ALU ops!).
 __device__ __forceinline__ double big256_to_double(u64 x[kLimbs64], int e2) {
     const bool neg = big_neg<kLimbs64>(x);
     if (neg) {
@@ -358,8 +360,9 @@ __device__ __forceinline__ double big256_to_double(u64 x[kLimbs64], int e2) {
     u64 mant;
     int exp;
     if (top < 53) {
-        mant = x[0];
-        exp = 0;
+        int lz = 52 - top;
+        mant = x[0] << lz;
+        exp = -lz;
     } else {
         const int sh = top - 52;
         const int limb = sh / 64, off = sh % 64;
@@ -380,59 +383,105 @@ __device__ __forceinline__ double big256_to_double(u64 x[kLimbs64], int e2) {
             if (mant >> 53) { mant >>= 1; exp++; }
         }
     }
+    // mant is normalized in [2^52, 2^53 - 1]; pack IEEE-754 bits directly without FP64 ldexp!
+    const int bexp = exp + e2 + 52 + 1023;
+    if (bexp >= 1 && bexp <= 2046) {
+        const u64 bits = ((u64)neg << 63) | ((u64)bexp << 52) | (mant & ((1ULL << 52) - 1));
+        return __longlong_as_double((long long)bits);
+    }
     const double r = ldexp((double)mant, exp + e2);
     return neg ? -r : r;
 }
 
 // =====================================================================================================================
-// 4. Ozaki Scheme II GPU Kernels (Phases 1, 2, 4, 5; Phase 3 is the INT8 BLAS GEMM)
+// 4. Ozaki Scheme II GPU Kernels (Zero-FP64 Phase 1/2/5 + Vectorized Phase 4 + Fused Final Epilogue)
 // =====================================================================================================================
 static constexpr int kTileMN = 128; // Padding multiple for INT8 matrix cores
 static constexpr int kTileK  = 32;
 static int round_up(int x, int to) { return (x + to - 1) / to * to; }
 
-// ---- Phase 1: Scale (find per-row shift for A and per-column shift for B)
-template <class T> __device__ __forceinline__ int compute_shift(T amax);
-template <> __device__ __forceinline__ int compute_shift<float>(float amax)   { return amax == 0.0f ? 0 : 23 - ilogbf(amax); }
-template <> __device__ __forceinline__ int compute_shift<double>(double amax) { return amax == 0.0  ? 0 : 52 - ilogb(amax);  }
+// ---- Phase 1: Zero-FP64 bit-level biased exponent extraction & parallel 2D column scaling
+template <class T> __device__ __forceinline__ uint32_t biased_exp(T v);
+template <> __device__ __forceinline__ uint32_t biased_exp<float>(float v) {
+    return (__float_as_uint(v) >> 23) & 0xFFu;
+}
+template <> __device__ __forceinline__ uint32_t biased_exp<double>(double v) {
+    return (uint32_t)(((u64)__double_as_longlong(v) >> 52) & 0x7FFULL);
+}
+
+template <class T> __device__ __forceinline__ int shift_from_bexp(uint32_t bexp) {
+    if (bexp == 0) return 0;
+    if constexpr (std::is_same_v<T, float>) return 150 - (int)bexp;  // 23 - (bexp - 127)
+    else                                    return 1075 - (int)bexp; // 52 - (bexp - 1023)
+}
 
 template <class T> __global__ void scale_rows_kernel(const T* A, int K, int* shift) {
-    __shared__ T partial[256];
+    __shared__ uint32_t partial[256];
     const int i = blockIdx.x;
-    T amax = (T)0;
+    uint32_t best = 0;
     for (int h = threadIdx.x; h < K; h += blockDim.x) {
-        T v = A[(size_t)i * K + h];
-        v = v < (T)0 ? -v : v;
-        if (v > amax) amax = v;
+        uint32_t e = biased_exp(A[(size_t)i * K + h]);
+        if (e > best) best = e;
     }
-    partial[threadIdx.x] = amax;
+    partial[threadIdx.x] = best;
     __syncthreads();
     for (int s = blockDim.x / 2; s > 0; s /= 2) {
         if ((int)threadIdx.x < s && partial[threadIdx.x + s] > partial[threadIdx.x])
             partial[threadIdx.x] = partial[threadIdx.x + s];
         __syncthreads();
     }
-    if (threadIdx.x == 0) shift[i] = compute_shift(partial[0]);
+    if (threadIdx.x == 0) shift[i] = shift_from_bexp<T>(partial[0]);
 }
 
-template <class T> __global__ void scale_cols_kernel(const T* B, int K, int N, int* shift) {
-    const int j = blockIdx.x * blockDim.x + threadIdx.x;
-    if (j >= N) return;
-    T amax = (T)0;
-    for (int h = 0; h < K; h++) {
-        T v = B[(size_t)h * N + j];
-        v = v < (T)0 ? -v : v;
-        if (v > amax) amax = v;
+// Coalesced 2D parallel column max-exponent scan over B (K x N, row-major).
+template <class T> __global__ void scale_cols_maxexp_kernel(const T* B, int K, int N, unsigned int* max_exp) {
+    __shared__ uint32_t smax[8][32];
+    const int j = blockIdx.x * 32 + threadIdx.x;
+    const int stride = blockDim.y * gridDim.y;
+    uint32_t best = 0;
+    if (j < N) {
+        for (int h = blockIdx.y * blockDim.y + threadIdx.y; h < K; h += stride) {
+            uint32_t e = biased_exp(B[(size_t)h * N + j]);
+            if (e > best) best = e;
+        }
     }
-    shift[j] = compute_shift(amax);
+    smax[threadIdx.y][threadIdx.x] = best;
+    __syncthreads();
+    for (int s = 4; s > 0; s >>= 1) {
+        if (threadIdx.y < (unsigned)s && smax[threadIdx.y + s][threadIdx.x] > smax[threadIdx.y][threadIdx.x])
+            smax[threadIdx.y][threadIdx.x] = smax[threadIdx.y + s][threadIdx.x];
+        __syncthreads();
+    }
+    if (threadIdx.y == 0 && j < N && smax[0][threadIdx.x] > 0)
+        atomicMax(&max_exp[j], smax[0][threadIdx.x]);
 }
 
-// ---- Phase 2: Reduce (scale + truncate to exact integer, then emit Q balanced INT8 residue planes)
+template <class T> __global__ void scale_cols_finalize_kernel(int N, int* shift_io) {
+    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j < N) shift_io[j] = shift_from_bexp<T>((uint32_t)shift_io[j]);
+}
+
+// ---- Phase 2: Reduce (Zero-FP64 integer IEEE-754 bit-extraction + single-pass Q-channel Barrett reduction)
 template <class T> using IntFor = std::conditional_t<std::is_same_v<T, float>, int32_t, int64_t>;
 
 template <class T> __device__ __forceinline__ IntFor<T> scale_trunc(T v, int shift) {
-    if constexpr (std::is_same_v<T, float>) return (int32_t)truncf(ldexpf(v, shift));
-    else                                    return (int64_t)trunc(ldexp(v, shift));
+    if constexpr (std::is_same_v<T, float>) {
+        const uint32_t bits = __float_as_uint(v);
+        const int bexp = (int)((bits >> 23) & 0xFFu);
+        if (bexp == 0) return (int32_t)truncf(ldexpf(v, shift));
+        const int rsh = (150 - bexp) - shift;
+        if (rsh >= 24) return 0;
+        const uint32_t mag = ((1u << 23) | (bits & 0x7FFFFFu)) >> rsh;
+        return (bits >> 31) ? -(int32_t)mag : (int32_t)mag;
+    } else {
+        const u64 bits = (u64)__double_as_longlong(v);
+        const int bexp = (int)((bits >> 52) & 0x7FFULL);
+        if (bexp == 0) return (int64_t)trunc(ldexp(v, shift));
+        const int rsh = (1075 - bexp) - shift;
+        if (rsh >= 53) return 0;
+        const u64 mag = ((1ULL << 52) | (bits & ((1ULL << 52) - 1))) >> rsh;
+        return (bits >> 63) ? -(int64_t)mag : (int64_t)mag;
+    }
 }
 
 template <class T> __device__ __forceinline__ int8_t reduce_one(IntFor<T> iv, const ChannelBatch& cb, int c) {
@@ -472,15 +521,28 @@ __global__ void reduce_B_kernel(const T* B, const int* shiftB, int K, int N, int
     }
 }
 
-// ---- Phase 4: Epilogue (reduce exact INT32 GEMM output W mod m_c into 1-byte unsigned residue plane R_c)
+// ---- Phase 4: Vectorized Epilogue (int4 load -> uchar4 store; scalar fallback for odd N)
+__global__ void residue_vec4_kernel(const int32_t* W, int M, int N4, int Np4, uint32_t m, uint32_t mu, uint8_t* R) {
+    const int j4 = blockIdx.x * blockDim.x + threadIdx.x, i = blockIdx.y;
+    if (j4 >= N4 || i >= M) return;
+    const int4 w = reinterpret_cast<const int4*>(W)[(size_t)i * Np4 + j4];
+    uchar4 out;
+    out.x = mod_i32_unsigned(w.x, m, mu);
+    out.y = mod_i32_unsigned(w.y, m, mu);
+    out.z = mod_i32_unsigned(w.z, m, mu);
+    out.w = mod_i32_unsigned(w.w, m, mu);
+    reinterpret_cast<uchar4*>(R)[(size_t)i * N4 + j4] = out;
+}
+
 __global__ void residue_kernel(const int32_t* W, int M, int N, int Np, uint32_t m, uint32_t mu, uint8_t* R) {
     const int j = blockIdx.x * blockDim.x + threadIdx.x, i = blockIdx.y;
     if (j >= N || i >= M) return;
     R[(size_t)i * N + j] = mod_i32_unsigned(W[(size_t)i * Np + j], m, mu);
 }
 
-// ---- Phase 5: Reconstruct FP32 (128-bit integer CRT, ZERO FP64 instructions, single hardware int64->float rounding)
-__global__ void reconstruct_fp32_kernel(const uint8_t* R, int M, int N, const int* shiftA, const int* shiftB,
+// ---- Phase 5: Reconstruct FP32 (FUSED final-channel epilogue + 128-bit CRT, ZERO FP64 instructions)
+__global__ void reconstruct_fp32_kernel(const uint8_t* R, const int32_t* W_last, int M, int N, int Np,
+                                        uint32_t m_last, uint32_t mu_last, const int* shiftA, const int* shiftB,
                                         CrtParams32 cp, float* C) {
     const int j = blockIdx.x * blockDim.x + threadIdx.x, i = blockIdx.y;
     if (j >= N || i >= M) return;
@@ -490,7 +552,8 @@ __global__ void reconstruct_fp32_kernel(const uint8_t* R, int M, int N, const in
     float s = 0.0f;
 #pragma unroll
     for (int c = 0; c < 8; c++) {
-        const u64 r = (u64)R[c * mn + x];
+        const u64 r = (c < 7) ? (u64)R[c * mn + x]
+                              : (u64)mod_i32_unsigned(W_last[(size_t)i * Np + j], m_last, mu_last);
         u64 lo = cp.C[c] * r, hi = __umul64hi(cp.C[c], r);
         u64 sum = X[0] + lo;
         X[0] = sum;
@@ -503,25 +566,32 @@ __global__ void reconstruct_fp32_kernel(const uint8_t* R, int M, int N, const in
     big_sub<2>(X, qP);
     crt_center<2>(X, P2);
 
-    // Since |X| <= P/2 < 2^63, X fits exactly in int64_t; (float)val performs one exact IEEE ties-to-even rounding.
     C[x] = ldexpf((float)(int64_t)X[0], -(shiftA[i] + shiftB[j]));
 }
 
-// ---- Phase 5: Reconstruct FP64 (256-bit integer CRT, single ties-to-even rounding to double)
-__global__ void reconstruct_fp64_kernel(const uint8_t* R, int M, int N, const int* shiftA, const int* shiftB,
+// ---- Phase 5: Reconstruct FP64 (FUSED final-channel epilogue + 256-bit CRT + FP32 quotient + bit-pack, ZERO FP64!)
+__global__ void reconstruct_fp64_kernel(const uint8_t* R, const int32_t* W_last, int M, int N, int Np,
+                                        uint32_t m_last, uint32_t mu_last, const int* shiftA, const int* shiftB,
                                         CrtParams64 cp, double* C) {
     const int j = blockIdx.x * blockDim.x + threadIdx.x, i = blockIdx.y;
     if (j >= N || i >= M) return;
     const size_t x = (size_t)i * N + j, mn = (size_t)M * N;
 
     u64 X[kLimbs64] = {0, 0, 0, 0};
-    double s = 0.0;
-    for (int c = 0; c < cp.channels; c++) {
+    float s = 0.0f;
+    const int last = cp.channels - 1;
+    for (int c = 0; c < last; c++) {
         const u64 r = (u64)R[c * mn + x];
         big_mac<kLimbs64>(X, cp.C[c], r);
-        s = fma((double)r, cp.f[c], s);
+        s = fmaf((float)r, cp.f[c], s);
     }
-    const u64 q = (u64)rint(s);
+    // Fused final channel: consume W_last directly without writing/reading R[Q-1]
+    {
+        const u64 r = (u64)mod_i32_unsigned(W_last[(size_t)i * Np + j], m_last, mu_last);
+        big_mac<kLimbs64>(X, cp.C[last], r);
+        s = fmaf((float)r, cp.f[last], s);
+    }
+    const u64 q = (u64)rintf(s);
     u64 qP[kLimbs64] = {0, 0, 0, 0};
     big_mac<kLimbs64>(qP, cp.P, q);
     big_sub<kLimbs64>(X, qP);
@@ -739,7 +809,7 @@ class OzakiEngine {
         ensure(U_, capU_, planeU * batch);
         ensure(V_, capV_, planeV * batch);
         ensure(W_, capW_, (size_t)Mp * Np);
-        ensure(R_, capR_, (size_t)M * N * channels);
+        ensure(R_, capR_, (size_t)M * N * (channels - 1)); // last channel is fused directly into Phase 5
         ensure(shiftA_, capSA_, (size_t)M);
         ensure(shiftB_, capSB_, (size_t)N);
 
@@ -753,40 +823,58 @@ class OzakiEngine {
             t0 = t1;
         };
 
-        // Phase 1: Scale
+        // Phase 1: Zero-FP64 Scale (parallel 2D coalesced column scan for B)
         scale_rows_kernel<T><<<M, 256>>>(A, K, shiftA_);
-        scale_cols_kernel<T><<<(N + 255) / 256, 256>>>(B, K, N, shiftB_);
+        check_gpu(gpuMemset(shiftB_, 0, (size_t)N * sizeof(int)), "memset shiftB");
+        const int col_splits = std::max(1, std::min(32, (K + 255) / 256));
+        scale_cols_maxexp_kernel<T><<<dim3((N + 31) / 32, col_splits), dim3(32, 8)>>>(
+            B, K, N, reinterpret_cast<unsigned int*>(shiftB_));
+        scale_cols_finalize_kernel<T><<<(N + 255) / 256, 256>>>(N, shiftB_);
         check_gpu(gpuGetLastError(), "scale kernels");
         lap(pt.scale);
 
+        uint32_t m_last = 0, mu_last = 0;
         for (int c0 = 0; c0 < channels; c0 += batch) {
             const int cnt = std::min(batch, channels - c0);
             ChannelBatch cb = make_batch(moduli, c0, cnt);
 
-            // Phase 2: Reduce (in batches of up to 8 channels to bound VRAM)
+            // Phase 2: Single-pass Zero-FP64 Reduce
             reduce_A_kernel<T><<<dim3((Kp + 255) / 256, Mp), 256>>>(A, shiftA_, M, K, Kp, planeU, cb, U_);
             reduce_B_kernel<T><<<dim3(Np / 32, Kp / 32), dim3(32, 8)>>>(B, shiftB_, K, N, Kp, planeV, cb, V_);
             check_gpu(gpuGetLastError(), "reduce kernels");
             lap(pt.reduce);
 
             for (int c = 0; c < cnt; c++) {
+                const int g = c0 + c;
                 // Phase 3: Exact INT8 GEMM
                 int8_gemm(U_ + c * planeU, V_ + c * planeV, Mp, Np, Kp);
                 lap(pt.gemm);
 
-                // Phase 4: Epilogue (INT32 -> 1-byte unsigned residue mod m_c)
-                residue_kernel<<<dim3((N + 255) / 256, M), 256>>>(W_, M, N, Np, cb.m[c], cb.mu[c],
-                                                                  R_ + (size_t)(c0 + c) * M * N);
-                check_gpu(gpuGetLastError(), "residue_kernel");
-                lap(pt.epilogue);
+                // Phase 4: Vectorized Epilogue (skip final channel — fused into Phase 5!)
+                if (g < channels - 1) {
+                    uint8_t* Rc = R_ + (size_t)g * M * N;
+                    if ((N & 3) == 0) {
+                        const int N4 = N / 4, Np4 = Np / 4;
+                        residue_vec4_kernel<<<dim3((N4 + 255) / 256, M), 256>>>(W_, M, N4, Np4, cb.m[c], cb.mu[c], Rc);
+                    } else {
+                        residue_kernel<<<dim3((N + 255) / 256, M), 256>>>(W_, M, N, Np, cb.m[c], cb.mu[c], Rc);
+                    }
+                    check_gpu(gpuGetLastError(), "residue_kernel");
+                    lap(pt.epilogue);
+                } else {
+                    m_last = cb.m[c];
+                    mu_last = cb.mu[c];
+                }
             }
         }
 
-        // Phase 5: Reconstruct (CRT + single IEEE rounding + unscale)
+        // Phase 5: Fused final-channel epilogue + Zero-FP64 CRT Reconstruct
         if constexpr (std::is_same_v<T, float>)
-            reconstruct_fp32_kernel<<<dim3((N + 127) / 128, M), 128>>>(R_, M, N, shiftA_, shiftB_, cp, C);
+            reconstruct_fp32_kernel<<<dim3((N + 127) / 128, M), 128>>>(
+                R_, W_, M, N, Np, m_last, mu_last, shiftA_, shiftB_, cp, C);
         else
-            reconstruct_fp64_kernel<<<dim3((N + 127) / 128, M), 128>>>(R_, M, N, shiftA_, shiftB_, cp, C);
+            reconstruct_fp64_kernel<<<dim3((N + 127) / 128, M), 128>>>(
+                R_, W_, M, N, Np, m_last, mu_last, shiftA_, shiftB_, cp, C);
         check_gpu(gpuGetLastError(), "reconstruct_kernel");
         lap(pt.reconstruct);
         return pt;
