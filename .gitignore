@@ -1,0 +1,13 @@
+# Build outputs & bootstrap binary
+build/
+nobcpp
+.cache/
+compile_commands.json
+*.o
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Temporary Slurm logs (keep curated CSV/device files in results/)
+slurm-*.out

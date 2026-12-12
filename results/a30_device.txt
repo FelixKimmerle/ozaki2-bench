@@ -1,0 +1,6 @@
+Device:      NVIDIA A30
+Backend:     CUDA / cuBLAS
+Arch:        sm_80
+CUs / SMs:   56
+Warp size:   32
+Global mem:  23.6248 GiB

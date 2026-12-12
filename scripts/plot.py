@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""
+Generate figures for the Ozaki Scheme II benchmark report from CSV outputs.
+
+Usage:
+  # Single GPU (e.g. RX 9070 XT):
+  python3 scripts/plot.py --prefix results/rx9070xt --out-dir report/figures
+
+  # Side-by-side comparison once A30 results exist:
+  python3 scripts/plot.py --prefix results/rx9070xt --second results/a30 --out-dir report/figures
+"""
+
+import argparse
+import csv
+from pathlib import Path
+import matplotlib.pyplot as plt
+import numpy as np
+
+
+plt.rcParams.update({
+    "font.size": 9.5,
+    "axes.titlesize": 10.5,
+    "axes.titleweight": "bold",
+    "axes.labelsize": 9.5,
+    "legend.fontsize": 8.2,
+    "xtick.labelsize": 8.5,
+    "ytick.labelsize": 8.5,
+    "figure.dpi": 200,
+})
+
+
+def load_timing(path: Path):
+    rows = []
+    with path.open(newline="") as f:
+        for r in csv.DictReader(f):
+            rows.append({
+                "gpu": r["gpu"].strip(),
+                "precision": r["precision"].strip(),
+                "method": r["method"].strip(),
+                "N": int(r["N"]),
+                "Q": int(r["Q"]),
+                "min_ms": float(r["min_ms"]),
+                "median_ms": float(r["median_ms"]),
+                "tflops_min": float(r["tflops_min"]),
+                "tflops_med": float(r["tflops_med"]),
+                "speedup": float(r["speedup_vs_native"]),
+                "scale_ms": float(r["scale_ms"]),
+                "reduce_ms": float(r["reduce_ms"]),
+                "gemm_ms": float(r["gemm_ms"]),
+                "epilogue_ms": float(r["epilogue_ms"]),
+                "reconstruct_ms": float(r["reconstruct_ms"]),
+            })
+    return rows
+
+
+def load_accuracy(path: Path):
+    rows = []
+    with path.open(newline="") as f:
+        for r in csv.DictReader(f):
+            rows.append({
+                "gpu": r["gpu"].strip(),
+                "precision": r["precision"].strip(),
+                "method": r["method"].strip(),
+                "N": int(r["N"]),
+                "skew": int(r["skew"]),
+                "Q": int(r["Q"]),
+                "rel_fro": float(r["rel_fro"]),
+                "max_err_rms": float(r["max_err_rms"]),
+                "rows_checked": int(r["rows_checked"]),
+            })
+    return rows
+
+
+METHOD_STYLE = {
+    "ozaki2_int8":   {"label": "Ozaki II (INT8)", "color": "#1f77b4", "marker": "o", "ls": "-",  "lw": 2.2},
+    "native_blas":   {"label": "Native BLAS (rocBLAS/cuBLAS)", "color": "#d62728", "marker": "^", "ls": "--", "lw": 1.8},
+    "native_blaslt": {"label": "Native FP32 (hipBLASLt)", "color": "#2ca02c", "marker": "s", "ls": "-.", "lw": 1.8},
+    "native_tf32":   {"label": "cuBLAS TF32 (10-bit mantissa)", "color": "#9467bd", "marker": "D", "ls": ":",  "lw": 1.8},
+}
+
+
+def short_gpu(name: str) -> str:
+    if "9070" in name:
+        return "RX 9070 XT"
+    if "A30" in name:
+        return "NVIDIA A30"
+    return name
+
+
+def plot_throughput(timing_rows, gpu_label: str, out_path: Path):
+    fig, axes = plt.subplots(1, 2, figsize=(10.2, 4.0))
+    for ax, prec, title in [
+        (axes[0], "fp32", f"FP32 Throughput ({gpu_label})"),
+        (axes[1], "fp64", f"FP64 Throughput ({gpu_label})"),
+    ]:
+        sub = [r for r in timing_rows if r["precision"] == prec]
+        methods = []
+        for m in ["ozaki2_int8", "native_blaslt", "native_blas", "native_tf32"]:
+            if any(r["method"] == m for r in sub):
+                methods.append(m)
+
+        sizes = sorted(set(r["N"] for r in sub))
+        for m in methods:
+            pts = sorted([r for r in sub if r["method"] == m], key=lambda x: x["N"])
+            st = METHOD_STYLE[m]
+            label = st["label"]
+            if m == "ozaki2_int8":
+                q_vals = sorted(set(p["Q"] for p in pts))
+                q_str = f"Q={q_vals[0]}" if len(q_vals) == 1 else f"Q={q_vals[0]}..{q_vals[-1]}"
+                label = f"Ozaki II INT8 ({q_str})"
+            elif m == "native_blas":
+                label = "rocBLAS" if "9070" in gpu_label else "cuBLAS"
+                label += " SGEMM" if prec == "fp32" else " DGEMM"
+            elif m == "native_blaslt":
+                label = "hipBLASLt SGEMM" if prec == "fp32" else "hipBLASLt DGEMM"
+            ax.plot([p["N"] for p in pts], [p["tflops_med"] for p in pts],
+                    label=label, color=st["color"], marker=st["marker"],
+                    linestyle=st["ls"], linewidth=st["lw"], markersize=5.5)
+            # Annotate largest N
+            if pts:
+                last = pts[-1]
+                # Avoid colliding with the N=8192 marker when the curve slopes downward (e.g., TF32 throttling)
+                # or when hipBLASLt DGEMM sits right on top of rocBLAS DGEMM
+                sloping_down = len(pts) >= 2 and last["tflops_med"] < pts[-2]["tflops_med"] * 0.97
+                if prec == "fp64" and m == "native_blaslt":
+                    xyoff = (2, 8)
+                elif prec == "fp64" and m == "native_blas" and "native_blaslt" in methods:
+                    xyoff = (2, -12)
+                elif sloping_down:
+                    xyoff = (4, -12)
+                else:
+                    xyoff = (-4, 6)
+                ax.annotate(f"{last['tflops_med']:.2f}",
+                            (last["N"], last["tflops_med"]),
+                            textcoords="offset points", xytext=xyoff,
+                            ha="right", fontsize=8, fontweight="bold", color=st["color"])
+
+        ax.set_xscale("log", base=2)
+        ax.set_xticks(sizes)
+        ax.set_xticklabels([str(s) for s in sizes], rotation=25)
+        ax.set_xlabel("Matrix dimension N (square N×N×N)")
+        ax.set_ylabel("Throughput [TFLOPS] (median)")
+        ax.set_title(title)
+        ax.grid(True, linestyle=":", alpha=0.6)
+        ax.legend(loc="upper left", frameon=True)
+        ax.set_ylim(bottom=0, top=ax.get_ylim()[1] * 1.12)
+
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=220)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
+def plot_accuracy(acc_rows, gpu_label: str, out_path: Path):
+    fig, axes = plt.subplots(1, 2, figsize=(10.2, 4.0))
+    for ax, prec, title, eps in [
+        (axes[0], "fp32", f"FP32 Relative Frobenius Error ({gpu_label})", 2**-24),
+        (axes[1], "fp64", f"FP64 Relative Frobenius Error ({gpu_label})", 2**-53),
+    ]:
+        sub = [r for r in acc_rows if r["precision"] == prec]
+        sizes = sorted(set(r["N"] for r in sub))
+        skew_val = max((r["skew"] for r in sub), default=0)
+
+        series = [
+            ("native_blas", 0, "Native BLAS — N(0,1)", "#d62728", "^", "-"),
+            ("native_blas", skew_val, f"Native BLAS — skewed 2^[-{skew_val},{skew_val}]", "#9467bd", "v", "--"),
+            ("ozaki2_int8", 0, "Ozaki II — N(0,1)", "#1f77b4", "o", "-"),
+            ("ozaki2_int8", skew_val, f"Ozaki II — skewed 2^[-{skew_val},{skew_val}]", "#ff7f0e", "s", "--"),
+            ("native_tf32", 0, "cuBLAS TF32 — N(0,1)", "#8c564b", "D", ":"),
+        ]
+        for method, skew, label, color, marker, ls in series:
+            if skew == 0 and method == "native_blas" and skew_val == 0:
+                continue
+            pts = sorted([r for r in sub if r["method"] == method and r["skew"] == skew], key=lambda x: x["N"])
+            if not pts:
+                continue
+            ax.plot([p["N"] for p in pts], [p["rel_fro"] for p in pts],
+                    label=label, color=color, marker=marker, linestyle=ls, linewidth=1.8, markersize=5)
+
+        ax.axhline(eps, color="#555555", linestyle=":", linewidth=1.2,
+                   label=f"Unit roundoff u = {eps:.1e}")
+        ax.set_xscale("log", base=2)
+        ax.set_yscale("log")
+        ax.set_xticks(sizes)
+        ax.set_xticklabels([str(s) for s in sizes], rotation=25)
+        ax.set_xlabel("Matrix dimension N")
+        ax.set_ylabel("Relative Frobenius error ||C - R||_F / ||R||_F")
+        ax.set_title(title)
+        ax.grid(True, which="both", linestyle=":", alpha=0.5)
+        ax.legend(loc="best", frameon=True)
+
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=220)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
+def plot_phases(timing_rows, gpu_label: str, out_path: Path):
+    oz = [r for r in timing_rows if r["method"] == "ozaki2_int8"]
+    if not oz:
+        return
+    max_n = max(r["N"] for r in oz)
+    rows = [r for r in oz if r["N"] == max_n]
+    rows.sort(key=lambda r: 0 if r["precision"] == "fp32" else 1)
+
+    phase_defs = [
+        ("scale_ms",       "1. Scale",       "#7f7f7f"),
+        ("reduce_ms",      "2. Reduce",      "#ff7f0e"),
+        ("gemm_ms",        "3. INT8 GEMMs",  "#1f77b4"),
+        ("epilogue_ms",    "4. Epilogue",    "#9467bd"),
+        ("reconstruct_ms", "5. Reconstruct", "#2ca02c"),
+    ]
+
+    fig, ax = plt.subplots(figsize=(9.2, 2.8))
+    y_pos = np.arange(len(rows))
+    ylabels = [f"{r['precision'].upper()} (Q={r['Q']})\n{r['median_ms']:.1f} ms" for r in rows]
+
+    lefts = np.zeros(len(rows))
+    totals = np.array([sum(r[k] for k, _, _ in phase_defs) for r in rows])
+
+    for key, label, color in phase_defs:
+        vals = np.array([r[key] for r in rows])
+        pcts = 100.0 * vals / np.maximum(totals, 1e-9)
+        ax.barh(y_pos, pcts, left=lefts, height=0.52, label=label, color=color, edgecolor="white", linewidth=0.8)
+        for i, (pct, ms) in enumerate(zip(pcts, vals)):
+            if pct >= 8.0:
+                ax.text(lefts[i] + pct / 2.0, y_pos[i], f"{pct:.0f}%\n({ms:.1f} ms)",
+                        ha="center", va="center", color="white", fontsize=7.8, fontweight="bold")
+        lefts += pcts
+
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels(ylabels)
+    ax.set_xlim(0, 100)
+    ax.set_xlabel("Share of profiled runtime [%]")
+    ax.set_title(f"Ozaki II 5-Phase Breakdown at N = {max_n} ({gpu_label})")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.26), ncol=5, frameon=False)
+    ax.invert_yaxis()
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=220, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
+def plot_gpu_comparison(rows1, rows2, out_path: Path):
+    """Side-by-side bar comparison at the largest shared N when two GPUs are provided."""
+    shared_n = sorted(set(r["N"] for r in rows1) & set(r["N"] for r in rows2))
+    if not shared_n:
+        return
+    target_n = shared_n[-1]
+    g1 = short_gpu(rows1[0]["gpu"])
+    g2 = short_gpu(rows2[0]["gpu"])
+
+    all_vals = []
+    for prec in ("fp32", "fp64"):
+        for rows in (rows1, rows2):
+            for method in ("native_blas", "ozaki2_int8", "native_blaslt"):
+                m = [r["tflops_med"] for r in rows if r["precision"] == prec and r["method"] == method and r["N"] == target_n]
+                if m:
+                    all_vals.append(m[0])
+    ymax = max(all_vals) if all_vals else 1.0
+
+    fig, axes = plt.subplots(1, 2, figsize=(10.2, 4.0), sharey=True)
+    for idx, (ax, prec, title) in enumerate([
+        (axes[0], "fp32", f"FP32 at N = {target_n} (Full 24-bit IEEE)"),
+        (axes[1], "fp64", f"FP64 at N = {target_n} (Full 53-bit IEEE)"),
+    ]):
+        def get_tf(rows, method):
+            m = [r["tflops_med"] for r in rows if r["precision"] == prec and r["method"] == method and r["N"] == target_n]
+            return m[0] if m else 0.0
+
+        groups = [g1, g2]
+        nat = [get_tf(rows1, "native_blas"), get_tf(rows2, "native_blas")]
+        oz  = [get_tf(rows1, "ozaki2_int8"), get_tf(rows2, "ozaki2_int8")]
+        blt = [get_tf(rows1, "native_blaslt"), get_tf(rows2, "native_blaslt")]
+        x = np.arange(len(groups))
+
+        if any(v > 0 for v in blt):
+            w = 0.25
+            b1 = ax.bar(x - w, nat, w, label="Native BLAS (rocBLAS / cuBLAS)", color="#d62728", edgecolor="black", linewidth=0.5)
+            b2 = ax.bar(x,     oz,  w, label="Ozaki II (INT8)", color="#1f77b4", edgecolor="black", linewidth=0.5)
+            b3_x = [xi + w for xi, v in zip(x, blt) if v > 0]
+            b3_v = [v for v in blt if v > 0]
+            b3 = ax.bar(b3_x, b3_v, w, label="Native hipBLASLt (AMD)", color="#2ca02c", edgecolor="black", linewidth=0.5)
+            all_bars = (b1, b2, b3)
+        else:
+            w = 0.32
+            b1 = ax.bar(x - w / 2, nat, w, label="Native BLAS (rocBLAS / cuBLAS)", color="#d62728", edgecolor="black", linewidth=0.5)
+            b2 = ax.bar(x + w / 2, oz,  w, label="Ozaki II (INT8)", color="#1f77b4", edgecolor="black", linewidth=0.5)
+            all_bars = (b1, b2)
+
+        for bars in all_bars:
+            for bar in bars:
+                v = bar.get_height()
+                if v > 0:
+                    ax.text(bar.get_x() + bar.get_width() / 2, v + ymax * 0.015, f"{v:.2f}",
+                            ha="center", va="bottom", fontsize=8.3, fontweight="bold")
+        ax.set_xticks(x)
+        ax.set_xticklabels(groups)
+        if idx == 0:
+            ax.set_ylabel("Throughput [TFLOPS]")
+        ax.set_title(title)
+        ax.grid(axis="y", linestyle=":", alpha=0.6)
+        ax.set_ylim(0, ymax * 1.15)
+        if idx == 1:
+            ax.legend(frameon=True, loc="upper right")
+
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=220)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Plot Ozaki II GPU benchmark CSVs.")
+    ap.add_argument("--prefix", required=True, help="Primary result prefix (e.g. results/rx9070xt)")
+    ap.add_argument("--second", default="", help="Optional second GPU prefix (e.g. results/a30)")
+    ap.add_argument("--out-dir", default="report/figures", help="Output directory for figures")
+    args = ap.parse_args()
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    p1 = Path(args.prefix)
+    t1 = load_timing(Path(f"{p1}_timing.csv"))
+    a1 = load_accuracy(Path(f"{p1}_accuracy.csv"))
+    g1 = short_gpu(t1[0]["gpu"])
+
+    plot_throughput(t1, g1, out_dir / "throughput_sweep.png")
+    plot_accuracy(a1, g1, out_dir / "accuracy_sweep.png")
+    plot_phases(t1, g1, out_dir / "phase_breakdown.png")
+
+    if args.second:
+        p2 = Path(args.second)
+        t2 = load_timing(Path(f"{p2}_timing.csv"))
+        a2 = load_accuracy(Path(f"{p2}_accuracy.csv"))
+        g2 = short_gpu(t2[0]["gpu"])
+        plot_throughput(t2, g2, out_dir / "throughput_sweep_second.png")
+        plot_accuracy(a2, g2, out_dir / "accuracy_sweep_second.png")
+        plot_phases(t2, g2, out_dir / "phase_breakdown_second.png")
+        plot_gpu_comparison(t1, t2, out_dir / "gpu_comparison.png")
+
+
+if __name__ == "__main__":
+    main()

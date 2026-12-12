@@ -1,0 +1,6 @@
+Device:      AMD Radeon RX 9070 XT
+Backend:     HIP / ROCm (hipBLASLt enabled)
+Arch:        gfx1201
+CUs / SMs:   32
+Warp size:   32
+Global mem:  15.9219 GiB
