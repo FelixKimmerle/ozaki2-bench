@@ -11,19 +11,19 @@ Full experimental write-up: **[`report/ozaki2_report.pdf`](report/ozaki2_report.
 
 | GPU | Precision | Native BLAS | Other Native | Ozaki II (INT8) | Speedup vs. BLAS | Rel. Error $N(0,1)$ (Native / Ozaki II) |
 |---|---|---|---|---|---|---|
-| **NVIDIA A30** (`sm_80`) | FP32 | `cuBLAS` 9.47 TF | `TF32` 53.94 TF (10-bit) | **15.83 TF** | **1.67×** (1.96× at $N{=}4096$) | `9.89e-7` / **`3.36e-7`** (3.0× better) |
-| **NVIDIA A30** (`sm_80`) | FP64 | `cuBLAS` **8.59 TF** | — | 7.33 TF | 0.85× | `3.70e-15` / **`5.78e-16`** (6.4× better) |
-| **AMD RX 9070 XT** (`gfx1201`) | FP32 | `rocBLAS` 15.69 TF | `hipBLASLt` **29.55 TF** | 23.56 TF | 1.50× vs. `rocBLAS` | `1.98e-6` / **`3.36e-7`** (5.9× better) |
-| **AMD RX 9070 XT** (`gfx1201`) | FP64 | `rocBLAS` 0.86 TF | `hipBLASLt` 0.88 TF | **10.52 TF** | **12.27×** (`11.95×` vs. `hipBLASLt`) | `3.71e-15` / **`5.78e-16`** (6.4× better) |
+| **NVIDIA A30** (`sm_80`) | FP32 | `cuBLAS` 9.42 TF | `TF32` 54.28 TF (10-bit) | **16.08 TF** | **1.71×** (2.09× at $N{=}4096$) | `9.89e-7` / **`3.36e-7`** (3.0× better) |
+| **NVIDIA A30** (`sm_80`) | FP64 | `cuBLAS` **8.60 TF** | — | 7.51 TF | 0.87× | `3.70e-15` / **`5.78e-16`** (6.4× better) |
+| **AMD RX 9070 XT** (`gfx1201`) | FP32 | `rocBLAS` 15.69 TF | `hipBLASLt` **29.49 TF** | 23.99 TF | 1.53× vs. `rocBLAS` | `1.98e-6` / **`3.36e-7`** (5.9× better) |
+| **AMD RX 9070 XT** (`gfx1201`) | FP64 | `rocBLAS` 0.85 TF | `hipBLASLt` 0.88 TF | **11.25 TF** | **13.18×** (`12.8×` vs. `hipBLASLt`) | `3.71e-15` / **`5.78e-16`** (6.4× better) |
 
-- On the lecture's **NVIDIA A30**, Ozaki II FP32 exceeds the A30's physical 10.32 TFLOPS FP32 hardware peak by **1.53×** while preserving full 24-bit IEEE precision (whereas `TF32` suffers `2.93e-4` error).
+- On the lecture's **NVIDIA A30**, Ozaki II FP32 exceeds the A30's physical 10.32 TFLOPS FP32 hardware peak by **1.56×** while preserving full 24-bit IEEE precision (whereas `TF32` suffers `2.93e-4` error).
 - Ozaki II produces **bit-identical** results across AMD (`gfx1201`) and NVIDIA (`sm_80`) because integer accumulation is associative and CRT reconstruction rounds once.
 
 ## Repository Layout
 
 ```text
 ozaki2-bench/
-├── ozaki2_bench.cu           # Single-source HIP/CUDA implementation, reference checker & CSV logger (~1,100 LOC)
+├── ozaki2_bench.cu           # Single-source HIP/CUDA implementation, reference checker & CSV logger (~1,200 LOC)
 ├── nobcpp.cpp / nobcpp.hpp   # Minimal self-rebuilding C++20 build script (HIP & CUDA)
 ├── scripts/
 │   ├── job_a30.sh            # Slurm script for NVIDIA A30 on simcl1n1 (<= 15 min wall cap, ~60–90 s actual)

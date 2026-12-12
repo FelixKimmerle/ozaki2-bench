@@ -977,7 +977,10 @@ template <class Fn> static TimeSummary bench_kernel(Fn&& fn, int M, int N, int K
         double t0 = now_sec();
         fn();
         check_gpu(gpuDeviceSynchronize(), "bench sync");
-        ts.push_back(now_sec() - t0);
+        double dt = now_sec() - t0;
+        ts.push_back(dt);
+        // Yield briefly between multi-second kernels so a shared desktop display GPU does not trip its GFX watchdog.
+        if (dt > 1.0) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     std::sort(ts.begin(), ts.end());
     const double flop = 2.0 * (double)M * N * K;
