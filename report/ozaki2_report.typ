@@ -116,7 +116,7 @@ Both GPUs ran the identical single-source binary `ozaki2_bench.cu` across square
   stroke: 0.4pt + luma(175),
   inset: 4.2pt,
   [*$N$*], [*Precision*], [*cuBLAS BLAS*], [*cuBLAS TF32*], [*Ozaki II (INT8)*], [*vs. cuBLAS*], [*Err $N(0,1)$ (cuBLAS / Oz2)*], [*Err Skewed (cuBLAS / Oz2)*],
-  [1024], [FP32], [5.79 TF], [20.06 TF], [3.11 TF], [0.54×], [3.3e-7 / *2.0e-7*], [*3.3e-7* / 5.4e-7],
+  [1024], [FP32], [5.79 TF], [20.11 TF], [3.55 TF], [0.61×], [3.3e-7 / *2.0e-7*], [*3.3e-7* / 5.4e-7],
   [2048], [FP32], [5.87 TF], [33.77 TF], [*7.05 TF*], [*1.20×*], [8.1e-7 / *2.1e-7*], [7.8e-7 / *5.3e-7*],
   [4096], [FP32], [6.42 TF], [65.05 TF], [*13.40 TF*], [*2.09×*], [1.1e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
   [8192], [FP32], [9.53 TF], [57.35 TF], [*15.93 TF*], [*1.67×*], [8.2e-7 / *3.2e-7*], [7.8e-7 / *6.1e-7*],
@@ -143,7 +143,7 @@ Both GPUs ran the identical single-source binary `ozaki2_bench.cu` across square
 
 #figure(
   image("figures/throughput_sweep.png", width: 100%),
-  caption: [Measured FP32 and FP64 throughput on AMD RX 9070 XT (`gfx1201`, 304 W TDP). On FP32, tuned `hipBLASLt` (29.6 TF) nearly doubles fallback `rocblas_sgemm` (15.7 TF); on FP64, both `rocBLAS` (0.86 TF) and `hipBLASLt` (0.88 TF) sit on the same 1/32-rate hardware wall.],
+  caption: [Measured FP32 and FP64 throughput on AMD RX 9070 XT (`gfx1201`, 304 W TDP). On FP32, tuned `hipBLASLt` (29.5 TF) nearly doubles fallback `rocblas_sgemm` (15.7 TF); on FP64, both `rocBLAS` (0.85 TF) and `hipBLASLt` (0.88 TF) sit on the same 1/32-rate hardware wall.],
 )
 
 #figure(
@@ -194,7 +194,7 @@ Putting both GPUs side by side reveals four architectural lessons that go far be
   + *Small matrices ($N <= 1024$):* The $O(n^2)$ pre-/post-processing kernels and $Q$ GEMM launches dominate; native BLAS wins below $N approx 1024$ (RX 9070 XT FP64) or $N approx 2048$ (A30 FP32).
   + *Power throttling & library tuning:* Achieving the INT8 theoretical ceiling requires sustained clocks and tuned INT8 kernels (`hipBLASLt` on AMD; `cublasLt` autotuning on NVIDIA). Under a 165 W TDP on A30, sustained INT8 sits near ~150 TOPS rather than the 330 TOPS boost spec.
   + *Extreme intra-row dynamic range (block vs. per-element exponents):* Unlike IEEE FP64 (`cuBLAS`), which stores a separate exponent per entry, Phase 1 assigns one shared exponent per row of $A$ and column of $B$. On opposing extreme scales — e.g., $[10^20, 1] dot [10^(-20), 1]^T$ — `cuBLAS` cancels the exponents first and returns `2.0` exactly, whereas default $p = 53$ Ozaki II truncates both the `1` and $10^(-20)$ to `0` before multiplying (mitigated by raising $p$, costing ~3 extra GEMMs per 20 bits, or falling back to native BLAS).
-  + *VRAM workspace:* Holding 8 INT8 planes, one INT32 output buffer, and $Q$ 1-byte residue planes uses ~3.6 GiB at $N=8192$ and ~8 GiB at $N=12288$ (FP64).
+  + *VRAM workspace:* Holding 8 INT8 planes each for $U$ and $V$, one INT32 output buffer $W$, and $Q - 1$ 1-byte residue planes uses ~2.4 GiB of workspace at $N=8192$ and ~5.3 GiB (~8.7 GiB total with $A, B, C$) at $N=12288$ (FP64).
   + *IEEE edge cases:* NaN, $plus.minus infinity$, and subnormal double-rounding are omitted in this minimal benchmark.
 ]
 
