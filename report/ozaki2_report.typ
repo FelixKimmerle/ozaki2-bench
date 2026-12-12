@@ -193,7 +193,7 @@ Putting both GPUs side by side reveals four architectural lessons that go far be
   Ozaki Scheme II is *not* a universal replacement for native BLAS:
   + *Small matrices ($N <= 1024$):* The $O(n^2)$ pre-/post-processing kernels and $Q$ GEMM launches dominate; native BLAS wins below $N approx 1024$ (RX 9070 XT FP64) or $N approx 2048$ (A30 FP32).
   + *Power throttling & library tuning:* Achieving the INT8 theoretical ceiling requires sustained clocks and tuned INT8 kernels (`hipBLASLt` on AMD; `cublasLt` autotuning on NVIDIA). Under a 165 W TDP on A30, sustained INT8 sits near ~150 TOPS rather than the 330 TOPS boost spec.
-  + *Extreme intra-row dynamic range:* Phase 1 truncates entries relative to each row/column maximum. Mixing $10^10$ and $10^(-10)$ in the same row loses low bits (mitigated by raising $p$, costing ~3 extra GEMMs per 20 bits).
+  + *Extreme intra-row dynamic range (block vs. per-element exponents):* Unlike IEEE FP64 (`cuBLAS`), which stores a separate exponent per entry, Phase 1 assigns one shared exponent per row of $A$ and column of $B$. On opposing extreme scales — e.g., $[10^20, 1] dot [10^(-20), 1]^T$ — `cuBLAS` cancels the exponents first and returns `2.0` exactly, whereas default $p = 53$ Ozaki II truncates both the `1` and $10^(-20)$ to `0` before multiplying (mitigated by raising $p$, costing ~3 extra GEMMs per 20 bits, or falling back to native BLAS).
   + *VRAM workspace:* Holding 8 INT8 planes, one INT32 output buffer, and $Q$ 1-byte residue planes uses ~3.6 GiB at $N=8192$ and ~8 GiB at $N=12288$ (FP64).
   + *IEEE edge cases:* NaN, $plus.minus infinity$, and subnormal double-rounding are omitted in this minimal benchmark.
 ]
