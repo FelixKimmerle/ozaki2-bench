@@ -48,7 +48,7 @@
     [*Consumer GPU (AMD):*], [AMD Radeon RX 9070 XT (`gfx1201`, 32 CUs / 64 WGP-equiv, 16 GiB GDDR6, 304 W TDP); ROCm 7.17, `hipcc`, `rocBLAS`, `hipBLASLt`],
     [*Cluster GPU (NVIDIA):*], [NVIDIA A30 (`simcl1n1`, `sm_80`, 56 SMs, 24 GiB HBM2, 165 W TDP); `cuda/12.4.1`, `gcc/12.4.0`, Driver 620.73.04, `nvcc -O3 -std=c++20 -arch=sm_80 -lcublas`],
     [*Implementation:*], [Single-source HIP/CUDA file `ozaki2_bench.cu` (zero external dependencies), built via standalone `nobcpp.cpp`],
-    [*Theory basis:*], [Ozaki, Uchino & Imamura (2025), *Ozaki Scheme II* (arXiv:2504.08009); Mazumder, Calotoiu & Hoefler (2026) (arXiv:2609.37693)],
+    [*Theory basis:*], [Ozaki, Uchino & Imamura (2025), *Ozaki Scheme II* (arXiv:2504.08009); Mazumder, Calotoiu & Hoefler (2026), *FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have* (arXiv:2609.37693)],
     [*Context & AI note:*], [Exploratory experiment sparked by the two papers above; code, plots, and write-up were created with heavy AI assistance to test the idea in practice before learning the method in depth — shared as a potential lecture topic.],
   )
 ]
