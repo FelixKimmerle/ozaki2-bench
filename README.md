@@ -1,7 +1,7 @@
 # Ozaki Scheme II: Challenging the Classical GEMM Roofline (`ozaki2-bench`)
 
 > [!IMPORTANT]
-> **Context & AI Disclosure:** I stumbled across *"FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"* (Mazumder et al., 2026, in `papers/`) and got curious whether Ozaki Scheme II INT8 emulation could actually beat `cuBLAS` on our lecture's NVIDIA A30 (and my AMD RX 9070 XT). I do not yet understand the algorithm or low-level details in depth; the benchmark code, plots, and write-up were put together with heavy AI assistance as a quick exploratory experiment. I'm sharing the numbers mainly because beating `cublasSgemm` on the A30 surprised me, and I thought this could be a really interesting topic for the lecture.
+> **Context & AI Disclosure:** I stumbled across *"FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"* (Mazumder et al., 2026, in `papers/`) and got curious whether Ozaki Scheme II INT8 emulation could actually beat `cuBLAS` on our lecture's NVIDIA A30 (and my AMD RX 9070 XT). I do not yet understand the algorithm or low-level details in depth; the benchmark code, plots, and write-up were put together with heavy AI assistance as a quick exploratory experiment. I'm sharing the numbers mainly because beating `cublasSgemm` on the A30 surprised me, in case it is relevant to the lecture.
 
 A self-contained, single-source HIP + CUDA benchmark comparing native vendor BLAS (`cuBLAS`, `rocBLAS`, `hipBLASLt`) against **Ozaki Scheme II** emulated **IEEE FP32** ($Q = 8$ exact INT8 GEMMs) and **IEEE FP64** ($Q = 15\text{–}16$ exact INT8 GEMMs) on both throughput and accuracy.
 
