@@ -104,7 +104,7 @@ For *FP32*, $P = 1.359 times 10^19 < 2^64$, so CRT reconstruction runs in *128-b
 
 = Experimental Setup & Methodology
 
-Both GPUs ran the identical single-source binary `ozaki2_bench.cu` across square dimensions $N in {256, 512, 1024, 2048, 4096, 8192, 12288}$ (median of 5 timed runs after warm-up, plus an odd-shape $257 times 129 times 517$ correctness self-test). Relative Frobenius error $||C - R||_F \/ ||R||_F$ is checked against FP64 truth (for FP32) and compensated 106-bit double-double truth (for FP64) on both $N(0,1)$ and skewed-scale matrices ($N(0,1) dot 2^(U[-s, s])$, $s = 10$ for FP32, $s = 20$ for FP64).
+Both GPUs ran the same single-source benchmark `ozaki2_bench.cu`, compiled natively for each backend (`hipcc` with `rocBLAS`/`hipBLASLt` for `gfx1201`; `nvcc` with `cuBLAS` for `sm_80`) with shared Phase 1, 2, 4, and 5 kernels, moduli, and test inputs across square dimensions $N in {256, 512, 1024, 2048, 4096, 8192, 12288}$ (median of 5 timed runs after warm-up, plus an odd-shape $257 times 129 times 517$ correctness self-test). Relative Frobenius error $||C - R||_F \/ ||R||_F$ is checked against FP64 truth (for FP32) and compensated 106-bit double-double truth (for FP64) on both $N(0,1)$ and skewed-scale matrices ($N(0,1) dot 2^(U[-s, s])$, $s = 10$ for FP32, $s = 20$ for FP64).
 
 = Results on NVIDIA A30 (`simcl1n1`, Lecture GPU)
 
