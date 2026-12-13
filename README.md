@@ -11,7 +11,7 @@ Full experimental write-up: **[`report/ozaki2_report.pdf`](report/ozaki2_report.
 
 ![Cross-GPU throughput comparison at N = 12288](report/figures/gpu_comparison.png)
 
-*Throughput at the largest tested square matrix size ($N = 12288$, median of 5 runs) on a shared y-axis. Full sweeps ($N = 256\text{–}12288$), accuracy plots, `cuBLAS TF32` comparisons, and 5-phase breakdowns are in [`report/ozaki2_report.pdf`](report/ozaki2_report.pdf).*
+*Throughput at the largest tested square matrix size (N = 12288, median of 5 runs) on a shared y-axis. Full sweeps (N = 256–12288), accuracy plots, `cuBLAS TF32` comparisons, and 5-phase breakdowns are in [`report/ozaki2_report.pdf`](report/ozaki2_report.pdf).*
 
 - **NVIDIA A30 (`sm_80`):** Ozaki II FP32 reaches **16.08 TFLOPS** (**1.71×** `cublasSgemm` at $N = 12288$, **2.09×** at $N = 4096$), exceeding the A30's physical 10.32 TFLOPS FP32 hardware peak by **1.56×** while delivering **3.0×–5.2× lower error** than `cublasSgemm` (full 24-bit IEEE precision, unlike 10-bit `TF32`).
 - **AMD RX 9070 XT (`gfx1201`):** Ozaki II FP64 reaches **11.25 TFLOPS** (**13.18×** `rocblas_dgemm`, **12.8×** `hipBLASLt` FP64), outperforming the datacenter A30's dedicated FP64 Tensor Cores (`cublasDgemm`, 8.60 TFLOPS) by **1.31×**.
