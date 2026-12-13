@@ -151,7 +151,7 @@ Both GPUs ran the same single-source benchmark `ozaki2_bench.cu`, compiled nativ
 
 #figure(
   image("figures/throughput_sweep.png", width: 100%),
-  caption: [Measured FP32 and FP64 throughput on AMD RX 9070 XT (`gfx1201`, 374 W power limit, −60 mV UV). On FP32, tuned `hipBLASLt` (29.5 TF) nearly doubles fallback `rocblas_sgemm` (15.7 TF); on FP64, both `rocBLAS` (0.85 TF) and `hipBLASLt` (0.88 TF) sit on the same 1/32-rate hardware wall.],
+  caption: [Measured FP32 and FP64 throughput on AMD RX 9070 XT (`gfx1201`). On FP32, tuned `hipBLASLt` (29.5 TF) nearly doubles fallback `rocblas_sgemm` (15.7 TF); on FP64, both `rocBLAS` (0.85 TF) and `hipBLASLt` (0.88 TF) sit on the same 1/32-rate hardware wall.],
 )
 
 #figure(
@@ -192,9 +192,9 @@ Both GPUs ran the same single-source benchmark `ozaki2_bench.cu`, compiled nativ
 
 Putting both GPUs side by side reveals four architectural lessons that go far beyond standard roofline models:
 
-+ *Consumer gaming silicon can beat datacenter FP64 Tensor Cores:* The RX 9070 XT has heavily throttled native FP64 (0.85 TFLOPS in `rocBLAS`, 0.88 TFLOPS in `hipBLASLt`), yet its 374 W power limit (−60 mV undervolt) allows `hipBLASLt` INT8 matrix cores to sustain *241–247 TOPS*, driving Ozaki II FP64 to *11.25 TFLOPS* (*13.18×* `rocblas_dgemm`, *12.8×* `hipBLASLt` FP64, and *1.31× faster* than the NVIDIA A30's dedicated `cublasDgemm` FP64 Tensor Cores at 8.60 TFLOPS!).
++ *Consumer gaming silicon can beat datacenter FP64 Tensor Cores:* The RX 9070 XT has heavily throttled native FP64 (0.85 TFLOPS in `rocBLAS`, 0.88 TFLOPS in `hipBLASLt`), yet its RDNA4 INT8 matrix cores sustain *241–247 TOPS* via `hipBLASLt`, driving Ozaki II FP64 to *11.25 TFLOPS* (*13.18×* `rocblas_dgemm`, *12.8×* `hipBLASLt` FP64, and *1.31× faster* than the NVIDIA A30's dedicated `cublasDgemm` FP64 Tensor Cores at 8.60 TFLOPS!).
 + *Beating `cublasSgemm` is a real hardware-level win on A30, whereas on RX 9070 XT it is nuanced:* On A30, `cublasSgemm` already runs at 91.3% of the physical FP32 peak (9.42 / 10.32 TFLOPS), so Ozaki II's *16.08 TFLOPS* (1.71× at $N=12288$, 2.09× at $N=4096$) genuinely surpasses the FP32 pipeline roof. On RX 9070 XT, Ozaki II (23.99 TFLOPS) beats `rocblas_sgemm` (15.69 TFLOPS, which ships generic fallback `gfx1201` kernels in ROCm without `hipBLASLt` linkage) by 1.53×, but trails tuned `hipBLASLt` FP32 (29.49 TFLOPS) because RDNA4 has a massive native dual-issue FP32 vector unit (48.7 TFLOPS peak).
-+ *HBM2 vs. GDDR6 and TDP show up directly in the 5-phase breakdown:* At $N=12288$ (FP64), A30's 933 GB/s HBM2 trims the $O(n^2)$ memory-bound phases (`scale + reduce + epilogue + reconstruct`) to 80.0 ms (16% of runtime) vs. 88.2 ms (26%) on RX 9070 XT's GDDR6, yet RX 9070 XT wins overall (329.7 ms vs. 494.4 ms) because its 374 W power limit sustains 241 TOPS in Phase 3 vs. ≈145 TOPS on the 165 W A30 (`cublasGemmEx`). Using `cublasLtMatmul` with workspace autotuning on A30 could narrow this Phase-3 gap further.
++ *HBM2 vs. GDDR6 and sustained INT8 throughput show up directly in the 5-phase breakdown:* At $N=12288$ (FP64), A30's 933 GB/s HBM2 trims the $O(n^2)$ memory-bound phases (`scale + reduce + epilogue + reconstruct`) to 80.0 ms (16% of runtime) vs. 88.2 ms (26%) on RX 9070 XT's GDDR6, yet RX 9070 XT wins overall (329.7 ms vs. 494.4 ms) because Phase 3 sustains 241 TOPS on RX 9070 XT vs. ≈145 TOPS on the 165 W A30 (`cublasGemmEx`). Using `cublasLtMatmul` with workspace autotuning on A30 could narrow this Phase-3 gap further.
 + *Exact cross-vendor reproducibility:* Comparing `rx9070xt_accuracy.csv` and `a30_accuracy.csv` shows that Ozaki II produced *identical* relative Frobenius errors across every $N$ and distribution on both AMD (`gfx1201`) and NVIDIA (`sm_80`) (e.g., `3.35688e-07` for FP32 and `5.77909e-16` for FP64 at $N=12288$). Because integer addition is associative and CRT reconstruction rounds once, results are invariant to GEMM tile order and split-K, unlike native BLAS, where `cuBLAS` switches reduction trees between $N=4096$ (`1.15e-6`) and $N=8192$ (`8.16e-7`), diverging from `rocBLAS` (`1.63e-6`).
 
 #pagebreak()
