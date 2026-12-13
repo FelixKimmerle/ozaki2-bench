@@ -36,6 +36,14 @@
 
 #v(0.35em)
 
+#boxwarn[
+  #set text(size: 8.9pt)
+  #text(fill: rgb("#b45309"), weight: "bold")[Context & AI Disclosure:]
+  I stumbled across _"FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"_ (Mazumder, Calotoiu & Hoefler, 2026) and got curious whether Ozaki Scheme II INT8 emulation could actually beat `cuBLAS` on our lecture's NVIDIA A30 (and my AMD RX 9070 XT). I do not yet understand the algorithm or low-level details in depth; the benchmark code, plots, and write-up were put together with heavy AI assistance as a quick exploratory experiment. I am sharing the results mainly because beating `cublasSgemm` on the A30 surprised me, and I thought this could be an interesting special topic for the lecture.
+]
+
+#v(0.25em)
+
 // Section 0: Environment & Provenance Box
 #block(fill: luma(248), stroke: 0.5pt + luma(200), inset: 7.5pt, radius: 3pt, width: 100%)[
   #set text(size: 8.6pt)
@@ -49,7 +57,6 @@
     [*Cluster GPU (NVIDIA):*], [NVIDIA A30 (`simcl1n1`, `sm_80`, 56 SMs, 24 GiB HBM2, 165 W TDP); `cuda/12.4.1`, `gcc/12.4.0`, Driver 620.73.04, `nvcc -O3 -std=c++20 -arch=sm_80 -lcublas`],
     [*Implementation:*], [Single-source HIP/CUDA file `ozaki2_bench.cu` (zero external dependencies), built via standalone `nobcpp.cpp`],
     [*Theory basis:*], [Ozaki, Uchino & Imamura (2025), *Ozaki Scheme II* (arXiv:2504.08009); Mazumder, Calotoiu & Hoefler (2026), *FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have* (arXiv:2609.37693)],
-    [*Context & AI note:*], [Exploratory experiment sparked by stumbling across Mazumder et al. (2026) above; code, plots, and write-up were created with heavy AI assistance to test Ozaki Scheme II in practice before learning the method in depth, shared as a potential lecture topic.],
   )
 ]
 
