@@ -40,6 +40,8 @@ ozaki2-bench/
 
 ### 1. Bootstrap the build script
 
+The project uses [`nobcpp`](https://github.com/FelixKimmerle/nobcpp), a single-header C++20 build tool that rebuilds itself after bootstrapping once:
+
 ```sh
 c++ -std=c++20 -O2 -o nobcpp nobcpp.cpp
 ```
