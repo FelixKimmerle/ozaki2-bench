@@ -56,7 +56,7 @@
     [*Consumer GPU (AMD):*], [AMD Radeon RX 9070 XT (`gfx1201`, 32 CUs / 64 WGP-equiv, 16 GiB GDDR6, 374 W power limit, −60 mV undervolt via LACT); ROCm 7.17, `hipcc`, `rocBLAS`, `hipBLASLt`],
     [*Cluster GPU (NVIDIA):*], [NVIDIA A30 (`simcl1n1`, `sm_80`, 56 SMs, 24 GiB HBM2, 165 W TDP); `cuda/12.4.1`, `gcc/12.4.0`, Driver 620.73.04, `nvcc -O3 -std=c++20 -arch=sm_80 -lcublas`],
     [*Implementation:*], [Single-source HIP/CUDA file `ozaki2_bench.cu` (zero external dependencies), built via standalone `nobcpp.cpp`],
-    [*Theory basis:*], [Ozaki, Uchino & Imamura (2025), *Ozaki Scheme II* (arXiv:2504.08009); Mazumder, Calotoiu & Hoefler (2026), *FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have* (arXiv:2609.37693)],
+    [*References:*], [Ozaki, Uchino & Imamura (2025) [1]; Mazumder, Calotoiu & Hoefler (2026) [2] (full citations at end, PDFs in `papers/`)],
   )
 ]
 
@@ -64,7 +64,7 @@
 
 In GPU programming courses, `cuBLAS` / `rocBLAS` is treated as the roofline gold standard for dense matrix multiplication ($C = A B$). That is true _within a fixed arithmetic pipeline_: no hand-written FP32 CUDA-core kernel can outrun `cublasSgemm` on an NVIDIA A30 (9.32–9.53 TFLOPS measured vs. 10.32 TFLOPS physical FP32 peak).
 
-However, the classical roofline implicitly assumes that an IEEE FP32 (or FP64) GEMM must execute on the FP32 (or FP64) floating-point pipeline. Modern GPUs instead devote an order of magnitude more silicon to *low-precision integer matrix units* (INT8 Tensor Cores / RDNA4 WMMA):
+However, the classical roofline implicitly assumes that an IEEE FP32 (or FP64) GEMM must execute on the FP32 (or FP64) floating-point pipeline. Modern GPUs instead devote an order of magnitude more silicon to *low-precision matrix units* (INT8 Tensor Cores / RDNA4 WMMA, and on the newest AI GPUs increasingly FP8/FP6/FP4 [2]):
 
 #align(center, table(
   columns: 6,
@@ -77,11 +77,11 @@ However, the classical roofline implicitly assumes that an IEEE FP32 (or FP64) G
 ))
 #text(size: 8.1pt, fill: luma(90))[#super[\*] RX 9070 XT dual-issue FP32 peak is 48.7 TFLOPS (measured: `rocblas_sgemm` fallback = 15.8 TFLOPS; tuned `hipBLASLt` FP32 = 29–30 TFLOPS). On NVIDIA A30, strict IEEE FP32 (`cublasSgemm`, non-TF32) and FP64 Tensor Cores (`cublasDgemm`) both peak at 10.32 TFLOPS; A30 INT8 boost spec is 330 TOPS dense (165 W TDP).]
 
-*Research question.* By recasting one IEEE FP32 or FP64 GEMM into $Q$ exact INT8 GEMMs ($Q = 8$ for FP32, $Q = 15$–$16$ for FP64) with $O(n^2)$ pre-/post-processing, Ozaki Scheme II *switches the active hardware roof* from the FP32/FP64 pipeline to the INT8 matrix-core pipeline. Can a minimal single-source implementation actually surpass `cublasSgemm` and the A30's physical FP32 hardware roof, and what are the real accuracy, power, and architectural trade-offs?
+*Research question.* By recasting one IEEE FP32 or FP64 GEMM into $Q$ exact INT8 GEMMs ($Q = 8$ for FP32, $Q = 15$–$16$ for FP64) with $O(n^2)$ pre-/post-processing, Ozaki Scheme II [1] *switches the active hardware roof* from the FP32/FP64 pipeline to the INT8 matrix-core pipeline. Can a minimal single-source implementation actually surpass `cublasSgemm` and the A30's physical FP32 hardware roof, and what are the real accuracy, power, and architectural trade-offs?
 
 = Algorithm: Ozaki Scheme II in Five Phases
 
-Ozaki Scheme II computes $C = A B$ via a *Residue Number System (RNS)* and the *Chinese Remainder Theorem (CRT)*:
+Ozaki Scheme II, introduced by Ozaki, Uchino & Imamura [1], computes $C = A B$ via a *Residue Number System (RNS)* and the *Chinese Remainder Theorem (CRT)*:
 
 + *Scale* ($O(n^2)$): For each row $i$ of $A$ and column $j$ of $B$, choose a power-of-two shift $s^A_i, s^B_j$ so the row/column maximum lands in $[2^(p-1), 2^p)$ ($p = 24$ for FP32, $p = 53$ for FP64), then truncate to exact integers $A', B'$ with $|A'_(i h)|, |B'_(h j)| < 2^p$. *This truncation is the only lossy step.*
 + *Reduce* ($O(Q n^2)$): Pick $Q$ pairwise-coprime moduli $m_c <= 256$ whose product $P = product_(c=1)^Q m_c > 2 K (2^p - 1)^2$. Map every integer entry to its balanced residue in $[-128, 127] subset "INT8"$ using division-free 32-bit Barrett reduction.
@@ -100,7 +100,7 @@ Ozaki Scheme II computes $C = A B$ via a *Residue Number System (RNS)* and the *
   [FP64 ($p=53$)], [16], [above + `197`], [131,071], [256-bit (4×`u64`)],
 ))
 
-For *FP32*, $P = 1.359 times 10^19 < 2^64$, so CRT reconstruction runs in *128-bit integer arithmetic with zero FP64 instructions*: after subtracting $q P$, the exact signed integer $(A'B')_(i j)$ fits in one `int64_t` and rounds to `float` via a single hardware conversion.
+For *FP32*, $P = 1.359 times 10^19 < 2^64$, so CRT reconstruction runs in *128-bit integer arithmetic with zero FP64 instructions*: after subtracting $q P$, the exact signed integer $(A'B')_(i j)$ fits in one `int64_t` and rounds to `float` via a single hardware conversion. The INT8 moduli follow [1]; for FP64 at $K = 2^14$, Mazumder et al. [2] prove that $Q = 16$ is the minimum INT8 GEMM count, and generalize the same family to FP8, FP6, and FP4 for newer GPUs that also reduce INT8 throughput.
 
 = Experimental Setup & Methodology
 
@@ -211,5 +211,17 @@ Putting both GPUs side by side reveals four architectural lessons that go far be
 
 #boxnote[
   *Takeaway for the GEMM roofline model.*
-  The classical roofline for `SGEMM` / `DGEMM` treats the native FP32/FP64 execution pipeline (10.32 TFLOPS on NVIDIA A30; 0.88 TFLOPS FP64 on RX 9070 XT) as the hard compute ceiling, and within that pipeline `cuBLAS` truly is near-optimal (≈92% of peak). Ozaki Scheme II shows that when hardware devotes 30×–250× more throughput to INT8 matrix cores than to IEEE FP32/FP64 units, *the effective compute roof for IEEE-accurate GEMM is no longer the native FP32/FP64 peak, but $"Peak"_"INT8" \/ Q$*: letting a minimal single-source implementation beat `cublasSgemm` by *1.71×–2.09×* on the lecture's NVIDIA A30 (and exceed its physical FP32 peak by *1.56×*) with *3×–5× lower error* and exact cross-vendor reproducibility.
+  The classical roofline for `SGEMM` / `DGEMM` treats the native FP32/FP64 execution pipeline (10.32 TFLOPS on NVIDIA A30; 0.88 TFLOPS FP64 on RX 9070 XT) as the hard compute ceiling, and within that pipeline `cuBLAS` truly is near-optimal (≈92% of peak). Ozaki Scheme II [1,~2] shows that when hardware devotes 30×–250× more throughput to INT8 matrix cores than to IEEE FP32/FP64 units, *the effective compute roof for IEEE-accurate GEMM is no longer the native FP32/FP64 peak, but $"Peak"_"INT8" \/ Q$*: letting a minimal single-source implementation beat `cublasSgemm` by *1.71×–2.09×* on the lecture's NVIDIA A30 (and exceed its physical FP32 peak by *1.56×*) with *3×–5× lower error* and exact cross-vendor reproducibility.
 ]
+
+#v(0.6em)
+#heading(level: 1, numbering: none)[References]
+#set text(size: 8.8pt)
+#set par(justify: false)
+#grid(
+  columns: (auto, 1fr),
+  column-gutter: 6pt,
+  row-gutter: 5pt,
+  [[1]], [K. Ozaki, Y. Uchino, and T. Imamura, _"Ozaki Scheme II: A GEMM-oriented emulation of floating-point matrix multiplication using an integer modular technique,"_ arXiv:2504.08009v4, 2025 (rev. 2026). Included in `papers/ozaki2025_scheme_ii_2504.08009v4.pdf`.],
+  [[2]], [P. Mazumder, A. Calotoiu, and T. Hoefler, _"FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have,"_ arXiv:2609.37693v1, 2026. Included in `papers/mazumder2026_fp64_int8_2609.37693v1.pdf`.],
+)
