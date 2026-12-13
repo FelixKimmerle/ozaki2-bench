@@ -138,7 +138,7 @@ def plot_throughput(timing_rows, gpu_label: str, out_path: Path):
         ax.set_xscale("log", base=2)
         ax.set_xticks(sizes)
         ax.set_xticklabels([str(s) for s in sizes], rotation=25)
-        ax.set_xlabel("Matrix dimension N (square N×N×N)")
+        ax.set_xlabel("Matrix dimension N")
         ax.set_ylabel("Throughput [TFLOPS] (median)")
         ax.set_title(title)
         ax.grid(True, linestyle=":", alpha=0.6)
