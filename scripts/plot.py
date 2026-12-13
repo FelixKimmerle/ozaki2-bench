@@ -162,11 +162,11 @@ def plot_accuracy(acc_rows, gpu_label: str, out_path: Path):
         skew_val = max((r["skew"] for r in sub), default=0)
 
         series = [
-            ("native_blas", 0, "Native BLAS — N(0,1)", "#d62728", "^", "-"),
-            ("native_blas", skew_val, f"Native BLAS — skewed 2^[-{skew_val},{skew_val}]", "#9467bd", "v", "--"),
-            ("ozaki2_int8", 0, "Ozaki II — N(0,1)", "#1f77b4", "o", "-"),
-            ("ozaki2_int8", skew_val, f"Ozaki II — skewed 2^[-{skew_val},{skew_val}]", "#ff7f0e", "s", "--"),
-            ("native_tf32", 0, "cuBLAS TF32 — N(0,1)", "#8c564b", "D", ":"),
+            ("native_blas", 0, "Native BLAS, N(0,1)", "#d62728", "^", "-"),
+            ("native_blas", skew_val, f"Native BLAS, skewed 2^[-{skew_val},{skew_val}]", "#9467bd", "v", "--"),
+            ("ozaki2_int8", 0, "Ozaki II, N(0,1)", "#1f77b4", "o", "-"),
+            ("ozaki2_int8", skew_val, f"Ozaki II, skewed 2^[-{skew_val},{skew_val}]", "#ff7f0e", "s", "--"),
+            ("native_tf32", 0, "cuBLAS TF32, N(0,1)", "#8c564b", "D", ":"),
         ]
         for method, skew, label, color, marker, ls in series:
             if skew == 0 and method == "native_blas" and skew_val == 0:
