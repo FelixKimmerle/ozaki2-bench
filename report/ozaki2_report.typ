@@ -187,7 +187,7 @@ Both GPUs ran the same single-source benchmark `ozaki2_bench.cu`, compiled nativ
 
 #figure(
   image("figures/gpu_comparison.png", width: 100%),
-  caption: [Side-by-side comparison at $N = 12288$ on a shared y-axis for full IEEE FP32 (left) and FP64 (right). On A30, Ozaki II beats `cublasSgemm` by 1.71× (16.08 vs. 9.42 TFLOPS); on FP64, the consumer RX 9070 XT running Ozaki II (11.25 TFLOPS) outperforms both its own native FP64 (0.85–0.88 TFLOPS) by ≈13× and the datacenter A30's dedicated FP64 Tensor Cores (`cublasDgemm`, 8.60 TFLOPS) by 31%.],
+  caption: [Side-by-side comparison at the largest tested matrix size ($N = 12288$, median of 5 runs) on a shared y-axis for full IEEE FP32 (left) and FP64 (right). On A30, Ozaki II beats `cublasSgemm` by 1.71× (16.08 vs. 9.42 TFLOPS); on FP64, the consumer RX 9070 XT running Ozaki II (11.25 TFLOPS) outperforms both its own native FP64 (0.85–0.88 TFLOPS) by ≈13× and the datacenter A30's dedicated FP64 Tensor Cores (`cublasDgemm`, 8.60 TFLOPS) by 31%.],
 )
 
 Putting both GPUs side by side reveals four architectural lessons that go far beyond standard roofline models:

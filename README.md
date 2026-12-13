@@ -7,17 +7,15 @@ A self-contained, single-source HIP + CUDA benchmark comparing native vendor BLA
 
 Full experimental write-up: **[`report/ozaki2_report.pdf`](report/ozaki2_report.pdf)**
 
-## Headline Results ($N = 12288$, median of 5 runs)
+## Headline Results (Largest Tested Matrix, $N = 12288$, Median of 5 Runs)
 
-| GPU | Precision | Native BLAS | Other Native | Ozaki II (INT8) | Speedup vs. BLAS | Rel. Error $N(0,1)$ (Native / Ozaki II) |
-|---|---|---|---|---|---|---|
-| **NVIDIA A30** (`sm_80`) | FP32 | `cuBLAS` 9.42 TF | `TF32` 54.28 TF (10-bit) | **16.08 TF** | **1.71×** (2.09× at $N{=}4096$) | `9.89e-7` / **`3.36e-7`** (3.0× better) |
-| **NVIDIA A30** (`sm_80`) | FP64 | `cuBLAS` **8.60 TF** | N/A | 7.51 TF | 0.87× | `3.70e-15` / **`5.78e-16`** (6.4× better) |
-| **AMD RX 9070 XT** (`gfx1201`) | FP32 | `rocBLAS` 15.69 TF | `hipBLASLt` **29.49 TF** | 23.99 TF | 1.53× vs. `rocBLAS` | `1.98e-6` / **`3.36e-7`** (5.9× better) |
-| **AMD RX 9070 XT** (`gfx1201`) | FP64 | `rocBLAS` 0.85 TF | `hipBLASLt` 0.88 TF | **11.25 TF** | **13.18×** (`12.8×` vs. `hipBLASLt`) | `3.71e-15` / **`5.78e-16`** (6.4× better) |
+![Cross-GPU throughput comparison at N = 12288](report/figures/gpu_comparison.png)
 
-- On the lecture's **NVIDIA A30**, Ozaki II FP32 exceeds the A30's physical 10.32 TFLOPS FP32 hardware peak by **1.56×** while preserving full 24-bit IEEE precision (whereas `TF32` suffers `2.93e-4` error).
-- Ozaki II produces **bit-identical** results across AMD (`gfx1201`) and NVIDIA (`sm_80`) because integer accumulation is associative and CRT reconstruction rounds once.
+*Throughput at the largest tested square matrix size ($N = 12288$, median of 5 runs) on a shared y-axis. Full sweeps ($N = 256\text{–}12288$), accuracy plots, `cuBLAS TF32` comparisons, and 5-phase breakdowns are in [`report/ozaki2_report.pdf`](report/ozaki2_report.pdf).*
+
+- **NVIDIA A30 (`sm_80`):** Ozaki II FP32 reaches **16.08 TFLOPS** (**1.71×** `cublasSgemm` at $N = 12288$, **2.09×** at $N = 4096$), exceeding the A30's physical 10.32 TFLOPS FP32 hardware peak by **1.56×** while delivering **3.0×–5.2× lower error** than `cublasSgemm` (full 24-bit IEEE precision, unlike 10-bit `TF32`).
+- **AMD RX 9070 XT (`gfx1201`):** Ozaki II FP64 reaches **11.25 TFLOPS** (**13.18×** `rocblas_dgemm`, **12.8×** `hipBLASLt` FP64), outperforming the datacenter A30's dedicated FP64 Tensor Cores (`cublasDgemm`, 8.60 TFLOPS) by **1.31×**.
+- **Cross-vendor reproducibility:** Ozaki II produces **bit-identical** results across AMD (`gfx1201`) and NVIDIA (`sm_80`) because integer accumulation is associative and CRT reconstruction rounds once.
 
 ## Repository Layout
 
