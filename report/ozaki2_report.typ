@@ -9,7 +9,7 @@
   header: context {
     if counter(page).get().first() > 1 [
       #set text(size: 8.5pt, fill: luma(100))
-      Advanced GPU Programming: Special Topic Experiment
+      Advanced GPU Programming: Experimental Note
       #h(1fr)
       Ozaki Scheme II (FP32 & FP64)
       #v(-0.4em)
@@ -39,7 +39,7 @@
 #boxwarn[
   #set text(size: 8.9pt)
   #text(fill: rgb("#b45309"), weight: "bold")[Context & AI Disclosure:]
-  I stumbled across _"FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"_ (Mazumder, Calotoiu & Hoefler, 2026) and got curious whether Ozaki Scheme II INT8 emulation could actually beat `cuBLAS` on our lecture's NVIDIA A30 (and my AMD RX 9070 XT). I do not yet understand the algorithm or low-level details in depth; the benchmark code, plots, and write-up were put together with heavy AI assistance as a quick exploratory experiment. I am sharing the results mainly because beating `cublasSgemm` on the A30 surprised me, and I thought this could be an interesting special topic for the lecture.
+  I stumbled across _"FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"_ (Mazumder, Calotoiu & Hoefler, 2026) and got curious whether Ozaki Scheme II INT8 emulation could actually beat `cuBLAS` on our lecture's NVIDIA A30 (and my AMD RX 9070 XT). I do not yet understand the algorithm or low-level details in depth; the benchmark code, plots, and write-up were put together with heavy AI assistance as a quick exploratory experiment. I am sharing the results mainly because beating `cublasSgemm` on the A30 surprised me, and I thought this could be an interesting topic for the lecture.
 ]
 
 #v(0.25em)
