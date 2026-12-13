@@ -1,0 +1,6 @@
+Device:      NVIDIA GeForce GTX 1080 Ti
+Backend:     CUDA / cuBLAS
+Arch:        sm_61
+CUs / SMs:   28
+Warp size:   32
+Global mem:  10.9025 GiB

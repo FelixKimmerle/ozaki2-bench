@@ -6,6 +6,7 @@
 // Examples:
 //   ./nobcpp release --gpu hip  --gpu-arch gfx1201 run ozaki2_bench -- --out-prefix results/rx9070xt
 //   ./nobcpp release --gpu cuda --gpu-arch sm_80   run ozaki2_bench -- --out-prefix results/a30
+//   ./nobcpp release --gpu cuda --gpu-arch sm_61   run ozaki2_bench -- --out-prefix results/gtx1080ti
 //   ./nobcpp release --gpu cuda --gpu-arch sm_89   # e.g. RTX 4090 / L40S
 //   ./nobcpp release --gpu cuda --gpu-arch sm_90   # e.g. H100
 //   ./nobcpp --help                                # list all build options
@@ -92,14 +93,20 @@ int main(int argc, char** argv) {
         app->link_lib("pthread");
     } else if (gpu == "cuda") {
         const std::string a = arch.empty() ? "sm_80" : arch;
+        const std::string target_inc = cuda + "/targets/x86_64-linux/include";
+        const std::string target_lib = cuda + "/targets/x86_64-linux/lib";
+        const std::string cuda_lib = fs::exists(cuda + "/lib64") ? (cuda + "/lib64") : target_lib;
+
+        std::vector<std::string> flags = {"-arch=" + a, "-DOZ2_GPU_CUDA", "-Xcompiler", "-fPIC"};
+        if (fs::exists(target_inc)) flags.push_back("-I" + target_inc);
 
         b.add_language({
             .extensions = {".cu"},
             .compiler = {cuda + "/bin/nvcc"},
-            .flags = append_extra({"-arch=" + a, "-DOZ2_GPU_CUDA", "-Xcompiler", "-fPIC"}),
+            .flags = append_extra(flags),
         });
-        app->flags.link_flags.push_back("-L" + cuda + "/lib64");
-        app->flags.link_flags.push_back("-Wl,-rpath," + cuda + "/lib64");
+        app->flags.link_flags.push_back("-L" + cuda_lib);
+        app->flags.link_flags.push_back("-Wl,-rpath," + cuda_lib);
         app->link_lib("cudart");
         app->link_lib("cublas");
         app->link_lib("pthread");

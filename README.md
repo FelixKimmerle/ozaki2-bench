@@ -1,7 +1,7 @@
 # Ozaki Scheme II: Challenging the Classical GEMM Roofline (`ozaki2-bench`)
 
 > [!IMPORTANT]
-> **Context & AI Disclosure:** I stumbled across *"FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"* (Mazumder et al., 2026, in `papers/`) and got curious whether Ozaki Scheme II INT8 emulation could actually beat `cuBLAS` on our lecture's NVIDIA A30 (and my AMD RX 9070 XT). I do not yet understand the algorithm or low-level details in depth; the benchmark code, plots, and write-up were put together with heavy AI assistance as a quick exploratory experiment. I'm sharing the numbers mainly because beating `cublasSgemm` on the A30 surprised me, and I thought it might be interesting.
+> **Context & AI Disclosure:** I stumbled across *"FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"* (Mazumder et al., 2026, in `papers/`) and got curious whether Ozaki Scheme II INT8 emulation could actually beat `cuBLAS` on our lecture's NVIDIA A30 (plus my AMD RX 9070 XT and an older NVIDIA GTX 1080 Ti). I do not yet understand the algorithm or low-level details in depth; the benchmark code, plots, and write-up were put together with heavy AI assistance as a quick exploratory experiment. I'm sharing the numbers mainly because beating `cublasSgemm` on the A30 surprised me, and I thought it might be interesting.
 
 A self-contained, single-source HIP + CUDA benchmark comparing native vendor BLAS (`cuBLAS`, `rocBLAS`, `hipBLASLt`) against **Ozaki Scheme II** emulated **IEEE FP32** ($Q = 8$ exact INT8 GEMMs) and **IEEE FP64** ($Q = 15\text{–}16$ exact INT8 GEMMs) on both throughput and accuracy.
 
@@ -15,7 +15,8 @@ Full experimental write-up: **[`report/ozaki2_report.pdf`](report/ozaki2_report.
 
 - **NVIDIA A30 (`sm_80`):** Ozaki II FP32 reaches **16.08 TFLOPS** (**1.71×** `cublasSgemm` at $N = 12288$, **2.09×** at $N = 4096$), exceeding the A30's physical 10.32 TFLOPS FP32 hardware peak by **1.56×** while delivering **3.0×–5.2× lower error** than `cublasSgemm` (full 24-bit IEEE precision, unlike 10-bit `TF32`).
 - **AMD RX 9070 XT (`gfx1201`):** Ozaki II FP64 reaches **11.25 TFLOPS** (**13.18×** `rocblas_dgemm`, **12.8×** `hipBLASLt` FP64), outperforming the datacenter A30's dedicated FP64 Tensor Cores (`cublasDgemm`, 8.60 TFLOPS) by **1.31×**.
-- **Cross-vendor reproducibility:** Ozaki II produces **bit-identical** results across AMD (`gfx1201`) and NVIDIA (`sm_80`) because integer accumulation is associative and CRT reconstruction rounds once.
+- **NVIDIA GTX 1080 Ti (`sm_61`, zero Tensor Cores):** Even a 2017 Pascal GPU without Tensor Cores uses hardware `DP4A` INT8 instructions to hit **1.85 TFLOPS** FP64 at $N = 4096$ (**4.55×** `cublasDgemm`, **4.92×** at $N = 2048$, and >2× the RX 9070 XT's native FP64), before `cublasGemmEx` heuristics drop to **0.79 TFLOPS** (1.96×) at non-power-of-two $N = 12288$. On FP32, `cublasSgemm` wins (**11.08 TFLOPS**) because `DP4A` is only 4× FP32 and $Q = 8$.
+- **Cross-vendor reproducibility:** Ozaki II produces **bit-identical** FP32 results across all three GPUs (AMD RDNA4, NVIDIA Ampere, NVIDIA Pascal) and bit-identical FP64 results on identical inputs because integer accumulation is associative and CRT reconstruction rounds once.
 
 ## Repository Layout
 
@@ -26,7 +27,7 @@ ozaki2-bench/
 ├── scripts/
 │   ├── job_a30.sh            # Slurm script for NVIDIA A30 on simcl1n1 (<= 15 min wall cap, ~60–90 s actual)
 │   └── plot.py               # Generates throughput, accuracy, 5-phase, and cross-GPU comparison figures
-├── results/                  # Measured CSVs and device info (rx9070xt_* and a30_*)
+├── results/                  # Measured CSVs and device info (rx9070xt_*, a30_*, and gtx1080ti_*)
 ├── report/
 │   ├── ozaki2_report.typ     # Typst source for the experimental report
 │   ├── ozaki2_report.pdf     # Compiled report
@@ -55,7 +56,7 @@ c++ -std=c++20 -O2 -o nobcpp nobcpp.cpp
 ./nobcpp release --gpu hip --gpu-arch gfx1201 run ozaki2_bench -- \
     --sizes 256,512,1024,2048,4096,8192,12288 --reps 5 --out-prefix results/rx9070xt
 
-# NVIDIA GPU (CUDA + cuBLAS; change --gpu-arch to sm_80, sm_89, sm_90, ...)
+# NVIDIA GPU (CUDA + cuBLAS; change --gpu-arch to sm_61, sm_80, sm_89, sm_90, ...)
 ./nobcpp release --gpu cuda --gpu-arch sm_80 run ozaki2_bench -- \
     --sizes 256,512,1024,2048,4096,8192,12288 --reps 5 --out-prefix results/a30
 
@@ -79,8 +80,8 @@ The job rebuilds `nobcpp` against the cluster's `gcc/12.4.0` + `cuda/12.4.1`, co
 Requires Python 3 + `matplotlib` + `numpy`, and [Typst](https://typst.app/) for the PDF:
 
 ```sh
-python3 scripts/plot.py --prefix results/rx9070xt --second results/a30 --out-dir report/figures
+python3 scripts/plot.py --prefix results/rx9070xt --second results/a30 --third results/gtx1080ti --out-dir report/figures
 typst compile report/ozaki2_report.typ report/ozaki2_report.pdf
 ```
 
-*(For a single GPU, omit `--second`.)*
+*(Omit `--second` / `--third` to plot fewer GPUs.)*
