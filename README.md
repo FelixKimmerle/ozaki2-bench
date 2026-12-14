@@ -85,3 +85,9 @@ typst compile report/ozaki2_report.typ report/ozaki2_report.pdf
 ```
 
 *(Omit `--second` / `--third` to plot fewer GPUs.)*
+
+## References
+
+- **Ozaki Scheme II paper:** K. Ozaki, Y. Uchino, and T. Imamura, *"Ozaki Scheme II: A GEMM-oriented emulation of floating-point matrix multiplication using an integer modular technique"* (`arXiv:2504.08009v4`, in [`papers/`](papers/ozaki2025_scheme_ii_2504.08009v4.pdf)).
+- **Official reference implementation:** Y. Uchino, K. Ozaki, and T. Imamura, [**RIKEN-RCCS/GEMMul8**](https://github.com/RIKEN-RCCS/GEMMul8) (full production CUDA/HIP BLAS-3 library implementing Ozaki Scheme II with INT8 and FP8 backends).
+- **FP4/6/8 & INT8 generalization paper:** P. Mazumder, A. Calotoiu, and T. Hoefler, *"FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"* (`arXiv:2609.37693v1`, in [`papers/`](papers/mazumder2026_fp64_int8_2609.37693v1.pdf)).

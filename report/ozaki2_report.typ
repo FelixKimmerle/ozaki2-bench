@@ -57,7 +57,7 @@
     [*Cluster GPU (NVIDIA):*], [NVIDIA A30 (`simcl1n1`, `sm_80`, 56 SMs, 24 GiB HBM2, 165 W TDP); `cuda/12.4.1`, `gcc/12.4.0`, Driver 620.73.04, `nvcc -O3 -std=c++20 -arch=sm_80 -lcublas`],
     [*Legacy GPU (NVIDIA):*], [NVIDIA GeForce GTX 1080 Ti (`sm_61`, 28 SMs, 11 GiB GDDR5X, 280 W power limit, zero Tensor Cores); CUDA 12.9, Driver 580.178.04, `nvcc -O3 -std=c++20 -arch=sm_61 -lcublas`],
     [*Implementation:*], [Single-source HIP/CUDA file `ozaki2_bench.cu` (zero external dependencies), built via standalone `nobcpp.cpp`],
-    [*References:*], [Ozaki, Uchino & Imamura (2025) [1]; Mazumder, Calotoiu & Hoefler (2026) [2] (full citations at end, PDFs in `papers/`)],
+    [*References:*], [Ozaki, Uchino & Imamura (2025) [1]; Mazumder, Calotoiu & Hoefler (2026) [2]; official reference library `GEMMul8` [3] (full citations at end, PDFs in `papers/`)],
   )
 ]
 
@@ -258,7 +258,7 @@ Putting all three GPUs side by side reveals five architectural lessons that go f
   + *Small matrices ($N <= 1024$):* The $O(n^2)$ pre-/post-processing kernels and $Q$ GEMM launches dominate; native BLAS wins below $N = 512$–$1024$ (consumer FP64) or $N = 2048$ (A30 FP32).
   + *Sustained INT8 utilization & power limits:* Achieving the INT8 spec ceiling requires tuned INT8 kernels (`hipBLASLt` on AMD; `cublasGemmEx` / `cublasLt` on NVIDIA) and sufficient power headroom for boost clocks. On A30, the 165 W server TDP throttles SM clocks to 1080–1245 MHz under dense INT8 load, capping sustained throughput near ≈144–164 TOPS rather than the 330 TOPS boost spec.
   + *Extreme intra-row dynamic range (block vs. per-element exponents):* Unlike IEEE FP64 (`cuBLAS`), which stores a separate exponent per entry, Phase 1 assigns one shared exponent per row of $A$ and column of $B$. On opposing extreme scales (e.g., $[10^20, 1] dot [10^(-20), 1]^T$), `cuBLAS` cancels the exponents first and returns `2.0` exactly, whereas default $p = 53$ Ozaki II truncates both the `1` and $10^(-20)$ to `0` before multiplying (mitigated by raising $p$, costing ≈3 extra GEMMs per 20 bits, or falling back to native BLAS).
-  + *VRAM workspace:* Holding 8 INT8 planes each for $U$ and $V$, one INT32 output buffer $W$, and $Q - 1$ 1-byte residue planes uses ≈2.4 GiB of workspace at $N=8192$ and ≈5.3 GiB (≈8.7 GiB total with $A, B, C$) at $N=12288$ (FP64).
+  + *VRAM workspace:* Holding 8 INT8 planes each for $U$ and $V$, one INT32 output buffer $W$, and $Q - 1$ 1-byte residue planes uses ≈2.2 GiB of workspace at $N=8192$ and ≈4.9 GiB (≈8.3 GiB total with $A, B, C$) at $N=12288$ (FP64).
   + *IEEE edge cases:* NaN, $plus.minus infinity$, and subnormal double-rounding are omitted in this minimal benchmark.
 ]
 
@@ -277,4 +277,5 @@ Putting all three GPUs side by side reveals five architectural lessons that go f
   row-gutter: 5pt,
   [[1]], [K. Ozaki, Y. Uchino, and T. Imamura, _"Ozaki Scheme II: A GEMM-oriented emulation of floating-point matrix multiplication using an integer modular technique,"_ arXiv:2504.08009v4, 2025 (rev. 2026). Included in `papers/ozaki2025_scheme_ii_2504.08009v4.pdf`.],
   [[2]], [P. Mazumder, A. Calotoiu, and T. Hoefler, _"FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have,"_ arXiv:2609.37693v1, 2026. Included in `papers/mazumder2026_fp64_int8_2609.37693v1.pdf`.],
+  [[3]], [Y. Uchino, K. Ozaki, and T. Imamura, _"GEMMul8 (GEMMulate): Official CUDA/HIP reference implementation of Ozaki Scheme II,"_ RIKEN Center for Computational Science, #link("https://github.com/RIKEN-RCCS/GEMMul8")[`github.com/RIKEN-RCCS/GEMMul8`].],
 )
