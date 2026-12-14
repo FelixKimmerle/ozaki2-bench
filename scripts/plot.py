@@ -142,6 +142,10 @@ def plot_throughput(timing_rows, gpu_label: str, out_path: Path, show_tf32: bool
                     xyoff = (2, 8)
                 elif prec == "fp64" and m == "native_blas" and "native_blaslt" in methods:
                     xyoff = (2, -12)
+                elif prec == "fp64" and m == "native_blas" and "native_blaslt" not in methods:
+                    xyoff = (2, 7)
+                elif prec == "fp64" and m == "ozaki2_int8" and "A30" in gpu_label:
+                    xyoff = (2, -13)
                 elif prec == "fp32" and m == "native_blas" and "native_blaslt" in methods:
                     xyoff = (2, -12)
                 elif sloping_down:

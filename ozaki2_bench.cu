@@ -690,6 +690,10 @@ class OzakiEngine {
 #endif
 #else
         check_blas(cublasCreate(&blas_), "cublasCreate");
+        cudaDeviceProp prop{};
+        check_gpu(cudaGetDeviceProperties(&prop, 0), "cudaGetDeviceProperties");
+        // Pre-Turing GPUs (e.g. Pascal sm_61 DP4A, no Tensor Cores) prefer NN; Tensor Core GPUs (sm_75+) require TN.
+        use_nn_ = (prop.major * 10 + prop.minor) < 75;
 #endif
     }
 
@@ -776,8 +780,7 @@ class OzakiEngine {
     uint8_t* R_ = nullptr;
     int *shiftA_ = nullptr, *shiftB_ = nullptr;
     size_t capU_ = 0, capV_ = 0, capW_ = 0, capR_ = 0, capSA_ = 0, capSB_ = 0;
-    int tuned_M_ = 0, tuned_N_ = 0, tuned_K_ = 0;
-    bool use_nn_ = false; // Auto-selected per (Mp, Np, Kp): false = TN (V transposed Np x Kp), true = NN (V row-major Kp x Np)
+    bool use_nn_ = false; // false = TN (V transposed Np x Kp: Tensor Cores / WMMA), true = NN (V row-major Kp x Np: Pascal DP4A)
 
 #if defined(OZ2_GPU_HIP) && defined(OZ2_HAS_HIPBLASLT)
     hipblasLtHandle_t blaslt_ = nullptr;
@@ -795,61 +798,38 @@ class OzakiEngine {
     }
 
     // Exact INT8 x INT8 -> INT32 GEMM supporting both TN (V transposed Np x Kp) and NN (V row-major Kp x Np).
-    // Returns false if a layout is rejected by the backend (e.g., TN-only Tensor Core paths).
-    bool try_int8_gemm(bool use_nn, const int8_t* Uc, const int8_t* Vc, int Mp, int Np, int Kp) {
+    void int8_gemm(const int8_t* Uc, const int8_t* Vc, int Mp, int Np, int Kp) {
         const int32_t one = 1, zero = 0;
 #if defined(OZ2_GPU_HIP)
 #if defined(OZ2_HAS_HIPBLASLT)
-        try {
-            const hipblasOperation_t opA = use_nn ? HIPBLAS_OP_N : HIPBLAS_OP_T;
-            lt_i8_.prepare(blaslt_, lt_ws_bytes_, HIPBLAS_COMPUTE_32I, HIP_R_32I, HIP_R_8I, HIP_R_32I,
-                           opA, HIPBLAS_OP_N, Np, Mp, Kp, "hipBLASLt INT8");
-            lt_i8_.run(blaslt_, &one, Vc, Uc, &zero, W_, lt_ws_, lt_ws_bytes_, "hipBLASLt INT8");
-            return true;
-        } catch (...) { return false; }
+        const hipblasOperation_t opA = use_nn_ ? HIPBLAS_OP_N : HIPBLAS_OP_T;
+        lt_i8_.prepare(blaslt_, lt_ws_bytes_, HIPBLAS_COMPUTE_32I, HIP_R_32I, HIP_R_8I, HIP_R_32I,
+                       opA, HIPBLAS_OP_N, Np, Mp, Kp, "hipBLASLt INT8");
+        lt_i8_.run(blaslt_, &one, Vc, Uc, &zero, W_, lt_ws_, lt_ws_bytes_, "hipBLASLt INT8");
 #else
-        const rocblas_operation opA = use_nn ? rocblas_operation_none : rocblas_operation_transpose;
-        const int ldV = use_nn ? Np : Kp;
-        return rocblas_gemm_ex(blas_, opA, rocblas_operation_none, Np, Mp, Kp, &one, Vc,
-                               rocblas_datatype_i8_r, ldV, Uc, rocblas_datatype_i8_r, Kp, &zero, W_,
-                               rocblas_datatype_i32_r, Np, W_, rocblas_datatype_i32_r, Np, rocblas_datatype_i32_r,
-                               rocblas_gemm_algo_standard, 0, 0) == rocblas_status_success;
+        const rocblas_operation opA = use_nn_ ? rocblas_operation_none : rocblas_operation_transpose;
+        const int ldV = use_nn_ ? Np : Kp;
+        check_blas(rocblas_gemm_ex(blas_, opA, rocblas_operation_none, Np, Mp, Kp, &one, Vc,
+                                   rocblas_datatype_i8_r, ldV, Uc, rocblas_datatype_i8_r, Kp, &zero, W_,
+                                   rocblas_datatype_i32_r, Np, W_, rocblas_datatype_i32_r, Np, rocblas_datatype_i32_r,
+                                   rocblas_gemm_algo_standard, 0, 0), "rocblas_gemm_ex INT8");
 #endif
 #else
-        const cublasOperation_t opA = use_nn ? CUBLAS_OP_N : CUBLAS_OP_T;
-        const int ldV = use_nn ? Np : Kp;
-        return cublasGemmEx(blas_, opA, CUBLAS_OP_N, Np, Mp, Kp, &one, Vc, CUDA_R_8I, ldV, Uc, CUDA_R_8I, Kp,
-                            &zero, W_, CUDA_R_32I, Np, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT_TENSOR_OP)
-               == CUBLAS_STATUS_SUCCESS;
+        const cublasOperation_t opA = use_nn_ ? CUBLAS_OP_N : CUBLAS_OP_T;
+        const int ldV = use_nn_ ? Np : Kp;
+        check_blas(cublasGemmEx(blas_, opA, CUBLAS_OP_N, Np, Mp, Kp, &one, Vc, CUDA_R_8I, ldV, Uc, CUDA_R_8I, Kp,
+                                &zero, W_, CUDA_R_32I, Np, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT_TENSOR_OP),
+                   "cublasGemmEx INT8");
 #endif
-    }
-
-    void int8_gemm(const int8_t* Uc, const int8_t* Vc, int Mp, int Np, int Kp) {
-        if (!try_int8_gemm(use_nn_, Uc, Vc, Mp, Np, Kp))
-            throw std::runtime_error("INT8 GEMM failed for selected layout");
-    }
-
-    // One-time per-shape runtime layout selection (runs during warm-up outside timed reps; zero GPU-specific #ifdefs).
-    void tune_int8_layout(int Mp, int Np, int Kp) {
-        auto bench_layout = [&](bool nn) -> double {
-            if (!try_int8_gemm(nn, U_, V_, Mp, Np, Kp)) return 1e30;
-            check_gpu(gpuDeviceSynchronize(), "tune warmup");
-            const double t0 = now_sec();
-            for (int r = 0; r < 2; r++)
-                if (!try_int8_gemm(nn, U_, V_, Mp, Np, Kp)) return 1e30;
-            check_gpu(gpuDeviceSynchronize(), "tune sync");
-            return now_sec() - t0;
-        };
-        const double t_tn = bench_layout(false);
-        const double t_nn = bench_layout(true);
-        use_nn_ = (t_nn < t_tn);
-        tuned_M_ = Mp; tuned_N_ = Np; tuned_K_ = Kp;
     }
 
     template <class T, class CrtParamsT>
     PhaseTimings run_ozaki(const T* A, const T* B, T* C, int M, int N, int K, const int* moduli, int channels,
                            const CrtParamsT& cp, bool profile) {
-        const int Mp = round_up(M, kTileMN), Np = round_up(N, kTileMN), Kp = round_up(K, kTileK);
+        const int Mp = round_up(M, kTileMN), Np = round_up(N, kTileMN);
+        int Kp = round_up(K, kTileK);
+        // Break exact power-of-two leading-dimension cache/bank aliasing in TN layout (e.g. 8192 -> 8320).
+        if (!use_nn_ && Kp >= 8192 && (Kp & (Kp - 1)) == 0) Kp += 128;
         const size_t planeU = (size_t)Mp * Kp, planeV = (size_t)Np * Kp;
         const int batch = std::min(kBatch, channels);
 
@@ -879,16 +859,6 @@ class OzakiEngine {
         scale_cols_finalize_kernel<T><<<(N + 255) / 256, 256>>>(N, shiftB_);
         check_gpu(gpuGetLastError(), "scale kernels");
         lap(pt.scale);
-
-        // One-time per-shape layout autotuning (TN vs NN) on real residues during warm-up (zero timed overhead).
-        if (tuned_M_ != Mp || tuned_N_ != Np || tuned_K_ != Kp) {
-            ChannelBatch cb1 = make_batch(moduli, 0, 1);
-            reduce_A_kernel<T><<<dim3((Kp + 255) / 256, Mp), 256>>>(A, shiftA_, M, K, Kp, planeU, cb1, U_);
-            reduce_B_nn_kernel<T><<<dim3((Np + 255) / 256, Kp), 256>>>(B, shiftB_, K, N, Np, planeV, cb1, V_);
-            check_gpu(gpuGetLastError(), "tune reduce");
-            tune_int8_layout(Mp, Np, Kp);
-            if (profile) t0 = now_sec();
-        }
 
         uint32_t m_last = 0, mu_last = 0;
         for (int c0 = 0; c0 < channels; c0 += batch) {
