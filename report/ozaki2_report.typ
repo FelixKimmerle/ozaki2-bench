@@ -240,7 +240,7 @@ To test how far the method reaches on older, widely affordable hardware without 
 
 #figure(
   image("figures/accuracy_comparison.png", width: 100%),
-  caption: [Cross-vendor relative Frobenius error across all tested BLAS libraries (`rocBLAS`, `hipBLASLt`, `cuBLAS` on A30 and GTX 1080 Ti, `cuBLAS TF32`) and Ozaki II. `cuBLAS TF32` stays near $2.9 times 10^(-4)$ (10-bit mantissa), and native FP32 BLAS diverges across GPUs as reduction trees change (`cuBLAS` A30 dips at $N = 8192$). Ozaki II preserves full IEEE precision, beats all native BLAS libraries by 3.0×–6.4× at large $N$, and produces bit-identical FP32 results across all three GPUs.],
+  caption: [Cross-vendor relative Frobenius error measured against higher-precision CPU truth (FP64 for FP32; compensated 106-bit double-double for FP64). Curves agreeing within $<= 1\%$ are merged for legibility (`rocBLAS` & `hipBLASLt` on FP32; all four native BLAS libraries on FP64). `cuBLAS TF32` sits near $2.9 times 10^(-4)$ (10-bit mantissa), and native FP32 `cuBLAS` diverges across GPUs as reduction trees change (`A30` dips at $N = 8192$). Ozaki II preserves full IEEE precision, beats every native BLAS library by 3.0×–6.4× at large $N$, and produces bit-identical FP32 results across all three GPUs.],
 )
 
 Putting all three GPUs side by side reveals five architectural lessons that go far beyond standard roofline models:

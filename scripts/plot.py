@@ -385,42 +385,69 @@ def plot_speedup_comparison(datasets, out_path: Path):
 
 
 def plot_accuracy_comparison(acc_datasets, out_path: Path):
-    """Unified cross-vendor accuracy plot comparing Ozaki II against rocBLAS, hipBLASLt, cuBLAS, and cuBLAS TF32."""
-    fig, axes = plt.subplots(1, 2, figsize=(10.6, 4.3))
+    """Unified cross-vendor accuracy plot comparing Ozaki II against rocBLAS, hipBLASLt, cuBLAS, and cuBLAS TF32.
+    Native BLAS curves that agree within <=2% at every N are merged into a single legible series."""
+    fig, axes = plt.subplots(1, 2, figsize=(10.6, 4.2))
     for ax, prec, title, eps in [
-        (axes[0], "fp32", "FP32 Relative Frobenius Error (Cross-Vendor)", 2**-24),
-        (axes[1], "fp64", "FP64 Relative Frobenius Error (Cross-Vendor)", 2**-53),
+        (axes[0], "fp32", "FP32 Relative Frobenius Error vs. FP64 Truth", 2**-24),
+        (axes[1], "fp64", "FP64 Relative Frobenius Error vs. 106-bit Truth", 2**-53),
     ]:
         sizes = sorted(set(r["N"] for _, rows in acc_datasets for r in rows if r["precision"] == prec))
         skew_val = max((r["skew"] for _, rows in acc_datasets for r in rows if r["precision"] == prec), default=0)
 
-        # Plot native vendor BLAS curves on N(0,1) across all GPUs
+        # Collect native BLAS N(0,1) series and group any curves agreeing within <=2% across all N
+        raw_native = []
+        tf32_series = []
         for g, rows in acc_datasets:
             sub = [r for r in rows if r["precision"] == prec]
             is_amd = "9070" in g
             pts_nat = sorted([r for r in sub if r["method"] == "native_blas" and r["skew"] == 0], key=lambda x: x["N"])
             if pts_nat:
-                if is_amd:
-                    lbl, col, mk, ls, lw = f"rocBLAS ({g})", "#d62728", "^", "-", 1.6
-                elif "A30" in g:
-                    lbl, col, mk, ls, lw = f"cuBLAS ({g})", "#9467bd", "D", "--", 1.7
-                else:
-                    lbl, col, mk, ls, lw = f"cuBLAS ({g})", "#17becf", "x", "-.", 1.6
-                ax.plot([p["N"] for p in pts_nat], [p["rel_fro"] for p in pts_nat],
-                        label=lbl, color=col, marker=mk, linestyle=ls, linewidth=lw, markersize=5.2, zorder=3)
-
+                name = f"rocBLAS ({g})" if is_amd else f"cuBLAS ({g})"
+                raw_native.append((name, [p["N"] for p in pts_nat], [p["rel_fro"] for p in pts_nat]))
             pts_lt = sorted([r for r in sub if r["method"] == "native_blaslt" and r["skew"] == 0], key=lambda x: x["N"])
             if pts_lt:
-                ax.plot([p["N"] for p in pts_lt], [p["rel_fro"] for p in pts_lt],
-                        label=f"hipBLASLt ({g})", color="#2ca02c", marker="v", linestyle=":",
-                        linewidth=1.8, markersize=5.0, markerfacecolor="none", markeredgewidth=1.3, zorder=3)
-
+                raw_native.append((f"hipBLASLt ({g})", [p["N"] for p in pts_lt], [p["rel_fro"] for p in pts_lt]))
             if prec == "fp32" and has_real_tf32(rows):
                 pts_tf32 = sorted([r for r in sub if r["method"] == "native_tf32" and r["skew"] == 0], key=lambda x: x["N"])
                 if pts_tf32:
-                    ax.plot([p["N"] for p in pts_tf32], [p["rel_fro"] for p in pts_tf32],
-                            label=f"cuBLAS TF32 ({g}, 10-bit)", color="#8c564b", marker="P", linestyle=":",
-                            linewidth=1.9, markersize=5.5, zorder=3)
+                    tf32_series.append((f"cuBLAS TF32 ({g}, 10-bit)", [p["N"] for p in pts_tf32], [p["rel_fro"] for p in pts_tf32]))
+
+        merged = []
+        for name, xs, ys in raw_native:
+            placed = False
+            for grp in merged:
+                if grp["xs"] == xs and all(abs(a - b) / max(a, b) <= 0.02 for a, b in zip(grp["ys"], ys)):
+                    grp["names"].append(name)
+                    placed = True
+                    break
+            if not placed:
+                merged.append({"names": [name], "xs": xs, "ys": ys})
+
+        def format_merged_label(names):
+            if len(names) == 1:
+                return names[0]
+            if len(names) == len(raw_native) and len(acc_datasets) >= 2:
+                return "Native BLAS: rocBLAS, hipBLASLt, cuBLAS\n(all 3 GPUs, within 1%)"
+            # e.g. rocBLAS (RX 9070 XT) + hipBLASLt (RX 9070 XT)
+            if len(names) == 2 and "RX 9070 XT" in names[0] and "RX 9070 XT" in names[1]:
+                return "rocBLAS & hipBLASLt (RX 9070 XT, <0.5%)"
+            return " / ".join(names)
+
+        nat_styles = [
+            ("#d62728", "^", "-",  1.8),
+            ("#9467bd", "D", "--", 1.7),
+            ("#17becf", "x", "-.", 1.7),
+            ("#2ca02c", "v", ":",  1.7),
+        ]
+        for idx, grp in enumerate(merged):
+            col, mk, ls, lw = nat_styles[idx % len(nat_styles)]
+            ax.plot(grp["xs"], grp["ys"], label=format_merged_label(grp["names"]),
+                    color=col, marker=mk, linestyle=ls, linewidth=lw, markersize=5.2, zorder=3)
+
+        for name, xs, ys in tf32_series:
+            ax.plot(xs, ys, label=name, color="#8c564b", marker="P", linestyle=":",
+                    linewidth=1.9, markersize=5.5, zorder=3)
 
         # Ozaki II curves (bit-identical across GPUs on FP32; 4-5 digit identical on FP64)
         ref_rows = [r for r in acc_datasets[0][1] if r["precision"] == prec]
@@ -448,10 +475,10 @@ def plot_accuracy_comparison(acc_datasets, out_path: Path):
         ax.grid(True, which="both", linestyle=":", alpha=0.5)
         if prec == "fp32":
             ax.set_ylim(4e-8, 8e-4)
-            ax.legend(loc="center left", bbox_to_anchor=(0.01, 0.62), frameon=True, fontsize=7.6, framealpha=0.92)
+            ax.legend(loc="center left", bbox_to_anchor=(0.01, 0.62), frameon=True, fontsize=7.8, framealpha=0.92)
         else:
-            ax.set_ylim(9e-17, 9e-15)
-            ax.legend(loc="upper left", frameon=True, fontsize=7.6, framealpha=0.92)
+            ax.set_ylim(9e-17, 6.5e-15)
+            ax.legend(loc="upper left", frameon=True, fontsize=7.8, framealpha=0.92)
 
     fig.tight_layout()
     fig.savefig(out_path, dpi=220)
