@@ -384,6 +384,81 @@ def plot_speedup_comparison(datasets, out_path: Path):
     print(f"Wrote {out_path}")
 
 
+def plot_accuracy_comparison(acc_datasets, out_path: Path):
+    """Unified cross-vendor accuracy plot comparing Ozaki II against rocBLAS, hipBLASLt, cuBLAS, and cuBLAS TF32."""
+    fig, axes = plt.subplots(1, 2, figsize=(10.6, 4.3))
+    for ax, prec, title, eps in [
+        (axes[0], "fp32", "FP32 Relative Frobenius Error (Cross-Vendor)", 2**-24),
+        (axes[1], "fp64", "FP64 Relative Frobenius Error (Cross-Vendor)", 2**-53),
+    ]:
+        sizes = sorted(set(r["N"] for _, rows in acc_datasets for r in rows if r["precision"] == prec))
+        skew_val = max((r["skew"] for _, rows in acc_datasets for r in rows if r["precision"] == prec), default=0)
+
+        # Plot native vendor BLAS curves on N(0,1) across all GPUs
+        for g, rows in acc_datasets:
+            sub = [r for r in rows if r["precision"] == prec]
+            is_amd = "9070" in g
+            pts_nat = sorted([r for r in sub if r["method"] == "native_blas" and r["skew"] == 0], key=lambda x: x["N"])
+            if pts_nat:
+                if is_amd:
+                    lbl, col, mk, ls, lw = f"rocBLAS ({g})", "#d62728", "^", "-", 1.6
+                elif "A30" in g:
+                    lbl, col, mk, ls, lw = f"cuBLAS ({g})", "#9467bd", "D", "--", 1.7
+                else:
+                    lbl, col, mk, ls, lw = f"cuBLAS ({g})", "#17becf", "x", "-.", 1.6
+                ax.plot([p["N"] for p in pts_nat], [p["rel_fro"] for p in pts_nat],
+                        label=lbl, color=col, marker=mk, linestyle=ls, linewidth=lw, markersize=5.2, zorder=3)
+
+            pts_lt = sorted([r for r in sub if r["method"] == "native_blaslt" and r["skew"] == 0], key=lambda x: x["N"])
+            if pts_lt:
+                ax.plot([p["N"] for p in pts_lt], [p["rel_fro"] for p in pts_lt],
+                        label=f"hipBLASLt ({g})", color="#2ca02c", marker="v", linestyle=":",
+                        linewidth=1.8, markersize=5.0, markerfacecolor="none", markeredgewidth=1.3, zorder=3)
+
+            if prec == "fp32" and has_real_tf32(rows):
+                pts_tf32 = sorted([r for r in sub if r["method"] == "native_tf32" and r["skew"] == 0], key=lambda x: x["N"])
+                if pts_tf32:
+                    ax.plot([p["N"] for p in pts_tf32], [p["rel_fro"] for p in pts_tf32],
+                            label=f"cuBLAS TF32 ({g}, 10-bit)", color="#8c564b", marker="P", linestyle=":",
+                            linewidth=1.9, markersize=5.5, zorder=3)
+
+        # Ozaki II curves (bit-identical across GPUs on FP32; 4-5 digit identical on FP64)
+        ref_rows = [r for r in acc_datasets[0][1] if r["precision"] == prec]
+        n_gpus = len(acc_datasets)
+        gpu_tag = f"all {n_gpus} GPUs" if n_gpus >= 2 else acc_datasets[0][0]
+        pts_oz0 = sorted([r for r in ref_rows if r["method"] == "ozaki2_int8" and r["skew"] == 0], key=lambda x: x["N"])
+        if pts_oz0:
+            ax.plot([p["N"] for p in pts_oz0], [p["rel_fro"] for p in pts_oz0],
+                    label=f"Ozaki II ({gpu_tag}, N(0,1))", color="#1f77b4", marker="o",
+                    linestyle="-", linewidth=2.3, markersize=5.5, zorder=5)
+        pts_ozs = sorted([r for r in ref_rows if r["method"] == "ozaki2_int8" and r["skew"] == skew_val], key=lambda x: x["N"])
+        if pts_ozs and skew_val > 0:
+            ax.plot([p["N"] for p in pts_ozs], [p["rel_fro"] for p in pts_ozs],
+                    label=f"Ozaki II ({gpu_tag}, skewed 2^[-{skew_val},{skew_val}])", color="#ff7f0e", marker="s",
+                    linestyle="--", linewidth=1.8, markersize=4.8, zorder=4)
+
+        ax.axhline(eps, color="#666666", linestyle=":", linewidth=1.1, label=f"Unit roundoff u = {eps:.1e}")
+        ax.set_xscale("log", base=2)
+        ax.set_yscale("log")
+        ax.set_xticks(sizes)
+        ax.set_xticklabels([str(s) for s in sizes], rotation=25)
+        ax.set_xlabel("Matrix dimension N")
+        ax.set_ylabel("Relative Frobenius error ||C - R||_F / ||R||_F")
+        ax.set_title(title)
+        ax.grid(True, which="both", linestyle=":", alpha=0.5)
+        if prec == "fp32":
+            ax.set_ylim(4e-8, 8e-4)
+            ax.legend(loc="center left", bbox_to_anchor=(0.01, 0.62), frameon=True, fontsize=7.6, framealpha=0.92)
+        else:
+            ax.set_ylim(9e-17, 9e-15)
+            ax.legend(loc="upper left", frameon=True, fontsize=7.6, framealpha=0.92)
+
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=220)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Plot Ozaki II GPU benchmark CSVs.")
     ap.add_argument("--prefix", required=True, help="Primary result prefix (e.g. results/rx9070xt)")
@@ -396,6 +471,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     datasets = []
+    acc_datasets = []
     for prefix_str, suffix in [(args.prefix, ""), (args.second, "_second"), (args.third, "_third")]:
         if not prefix_str:
             continue
@@ -408,10 +484,12 @@ def main():
         plot_accuracy(a, g, out_dir / f"accuracy_sweep{suffix}.png", show_tf32=tf32)
         plot_phases(t, g, out_dir / f"phase_breakdown{suffix}.png")
         datasets.append(t)
+        acc_datasets.append((g, a))
 
     if len(datasets) >= 2:
         plot_gpu_comparison(datasets, out_dir / "gpu_comparison.png")
         plot_speedup_comparison(datasets, out_dir / "speedup_comparison.png")
+        plot_accuracy_comparison(acc_datasets, out_dir / "accuracy_comparison.png")
 
 
 if __name__ == "__main__":

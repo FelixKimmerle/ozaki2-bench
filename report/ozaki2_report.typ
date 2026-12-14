@@ -116,22 +116,17 @@ All three GPUs ran the same single-source benchmark `ozaki2_bench.cu`, compiled 
 = Results on NVIDIA A30 (`simcl1n1`, Lecture GPU)
 
 #figure(
-  image("figures/throughput_sweep_second.png", width: 100%),
+  image("figures/throughput_sweep_second.png", width: 92%),
   caption: [Measured FP32 and FP64 throughput on NVIDIA A30 (`sm_80`) across $N = 256..12288$. Ozaki II beats `cublasSgemm` for all $N >= 2048$ (1.52× at $N=4096$, 1.67× at $N=8192$, and 1.70× at $N=12288$).],
 )
 
-#figure(
-  image("figures/accuracy_sweep_second.png", width: 100%),
-  caption: [Relative Frobenius error on NVIDIA A30. `cuBLAS TF32` sits at $2.9 times 10^(-4)$ (10-bit mantissa), whereas Ozaki II FP32 preserves full 24-bit IEEE precision and is 3.0×–5.2× more accurate than `cublasSgemm`.],
-)
-
 #block(breakable: false, width: 100%, align(center, {
-  set text(size: 8.7pt)
+  set text(size: 8.6pt)
   table(
     columns: 8,
     align: (right, left, right, right, right, right, right, right),
     stroke: 0.4pt + luma(175),
-    inset: (x: 3.6pt, y: 3.5pt),
+    inset: (x: 3.6pt, y: 2.8pt),
     [*$N$*], [*Prec.*], [*cuBLAS*], [*TF32*], [*Ozaki II*], [*vs. cuBLAS*], [*Err $N(0,1)$* \ *(cuBLAS / Oz2)*], [*Err Skewed* \ *(cuBLAS / Oz2)*],
     [1024], [FP32], [5.78 TF], [19.91 TF], [3.57 TF], [0.62×], [3.3e-7 / *2.0e-7*], [*3.3e-7* / 5.4e-7],
     [2048], [FP32], [5.87 TF], [34.30 TF], [*7.04 TF*], [*1.20×*], [8.1e-7 / *2.1e-7*], [7.8e-7 / *5.3e-7*],
@@ -146,27 +141,24 @@ All three GPUs ran the same single-source benchmark `ozaki2_bench.cu`, compiled 
 }))
 
 #figure(
-  image("figures/phase_breakdown_second.png", width: 95%),
+  image("figures/phase_breakdown_second.png", width: 84%),
   caption: [Five-phase runtime breakdown at $N = 12288$ on NVIDIA A30. Thanks to 933 GB/s HBM2 and zero-FP64 bit-level pre-/post-processing, the $O(n^2)$ memory-bound phases shrink to only 11% (FP32) and 16% (FP64) of total time.],
 )
 
 #boxnote[
+  #set text(size: 9.1pt)
   *Headline findings on NVIDIA A30 (`simcl1n1`).*
   (1) *We beat `cublasSgemm` on full IEEE FP32:* Ozaki II reaches *15.87 TFLOPS at $N=8192$ (1.67× `cublasSgemm`)* and *16.07 TFLOPS at $N=12288$ (1.70× `cublasSgemm`, 1.56× above the A30's physical 10.32 TFLOPS FP32 hardware roof)* while delivering *3.0×–5.2× lower error*.
   (2) *The FP32 speed–accuracy triangle:* `cuBLAS TF32` hits 54.3–58.4 TFLOPS at large $N$ (5.8×–6.1× faster), but truncates inputs to a 10-bit mantissa and suffers $2.93 times 10^(-4)$ relative error (≈870× worse than Ozaki II). Ozaki II occupies the exact middle ground: faster than `cublasSgemm` _without_ sacrificing IEEE 24-bit precision.
   (3) *Why A30 FP64 `cublasDgemm` still wins (8.59 vs. 7.51 TFLOPS, 0.87×):* Unlike consumer GPUs, the A30 has real 1:1 datacenter FP64 Tensor Cores (8.59 TFLOPS), while sustained `cublasGemmEx` INT8 throughput reached *≈144–147 TOPS* (44–45% of the 330 TOPS boost spec), likely limited by default `cublasGemmEx` heuristics and boost-clock throttling. At 144 TOPS / 16 = 9.0 TFLOPS GEMM-only ceiling, subtracting 16% $O(n^2)$ work leaves 7.51 TFLOPS (within 13% of dedicated FP64 Tensor Cores, at 6.4× higher accuracy).
 ]
 
+#pagebreak()
 = Results on AMD RX 9070 XT (`gfx1201`, Consumer GPU)
 
 #figure(
   image("figures/throughput_sweep.png", width: 100%),
   caption: [Measured FP32 and FP64 throughput on AMD RX 9070 XT (`gfx1201`). On FP32, tuned `hipBLASLt` (29.5 TF) nearly doubles fallback `rocblas_sgemm` (15.6 TF); on FP64, both `rocBLAS` (0.85 TF) and `hipBLASLt` (0.88 TF) sit on the same 1/32-rate hardware wall.],
-)
-
-#figure(
-  image("figures/accuracy_sweep.png", width: 100%),
-  caption: [Relative Frobenius error on AMD RX 9070 XT. Every Ozaki II data point matches the NVIDIA A30 to all 6 printed digits (bit-exact cross-vendor reproducibility).],
 )
 
 #block(breakable: false)[
@@ -244,6 +236,11 @@ To test how far the method reaches on older, widely affordable hardware without 
 #figure(
   image("figures/speedup_comparison.png", width: 100%),
   caption: [Relative speedup of Ozaki II over each GPU's fastest native vendor BLAS at $N = 12288$ (`hipBLASLt` on RX 9070 XT; `cuBLAS` on A30 and GTX 1080 Ti). Blue bars exceed 1.0× parity: A30 wins on FP32 (1.70×), while both consumer GPUs win heavily on FP64 (12.82× on RX 9070 XT, 5.91× on GTX 1080 Ti).],
+)
+
+#figure(
+  image("figures/accuracy_comparison.png", width: 100%),
+  caption: [Cross-vendor relative Frobenius error across all tested BLAS libraries (`rocBLAS`, `hipBLASLt`, `cuBLAS` on A30 and GTX 1080 Ti, `cuBLAS TF32`) and Ozaki II. `cuBLAS TF32` stays near $2.9 times 10^(-4)$ (10-bit mantissa), and native FP32 BLAS diverges across GPUs as reduction trees change (`cuBLAS` A30 dips at $N = 8192$). Ozaki II preserves full IEEE precision, beats all native BLAS libraries by 3.0×–6.4× at large $N$, and produces bit-identical FP32 results across all three GPUs.],
 )
 
 Putting all three GPUs side by side reveals five architectural lessons that go far beyond standard roofline models:
