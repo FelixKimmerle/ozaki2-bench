@@ -13,10 +13,10 @@ Full experimental write-up: **[`report/ozaki2_report.pdf`](report/ozaki2_report.
 
 *Throughput at the largest tested square matrix size (N = 12288, median of 5 runs) on a shared y-axis. Full sweeps (N = 256–12288), accuracy plots, `cuBLAS TF32` comparisons, and 5-phase breakdowns are in [`report/ozaki2_report.pdf`](report/ozaki2_report.pdf).*
 
-- **NVIDIA A30 (`sm_80`):** Ozaki II FP32 reaches **16.08 TFLOPS** (**1.71×** `cublasSgemm` at $N = 12288$, **2.09×** at $N = 4096$), exceeding the A30's physical 10.32 TFLOPS FP32 hardware peak by **1.56×** while delivering **3.0×–5.2× lower error** than `cublasSgemm` (full 24-bit IEEE precision, unlike 10-bit `TF32`).
-- **AMD RX 9070 XT (`gfx1201`):** Ozaki II FP64 reaches **11.25 TFLOPS** (**13.18×** `rocblas_dgemm`, **12.8×** `hipBLASLt` FP64), outperforming the datacenter A30's dedicated FP64 Tensor Cores (`cublasDgemm`, 8.60 TFLOPS) by **1.31×**.
-- **NVIDIA GTX 1080 Ti (`sm_61`, zero Tensor Cores):** Even a 2017 Pascal GPU without Tensor Cores uses hardware `DP4A` INT8 instructions to hit **1.85 TFLOPS** FP64 at $N = 4096$ (**4.55×** `cublasDgemm`, **4.92×** at $N = 2048$, and >2× the RX 9070 XT's native FP64), before `cublasGemmEx` heuristics drop to **0.79 TFLOPS** (1.96×) at non-power-of-two $N = 12288$. On FP32, `cublasSgemm` wins (**11.08 TFLOPS**) because `DP4A` is only 4× FP32 and $Q = 8$.
-- **Cross-vendor reproducibility:** Ozaki II produces **bit-identical** FP32 results across all three GPUs (AMD RDNA4, NVIDIA Ampere, NVIDIA Pascal) and bit-identical FP64 results on identical inputs because integer accumulation is associative and CRT reconstruction rounds once.
+- **NVIDIA A30 (`sm_80`):** Ozaki II FP32 reaches **16.07 TFLOPS** (**1.70×** `cublasSgemm` at $N = 12288$, **1.67×** at $N = 8192$), exceeding the A30's physical 10.32 TFLOPS FP32 hardware peak by **1.56×** while delivering **3.0×–5.2× lower error** than `cublasSgemm` (full 24-bit IEEE precision, unlike 10-bit `TF32`).
+- **AMD RX 9070 XT (`gfx1201`):** Ozaki II FP64 reaches **11.27 TFLOPS** (**13.19×** `rocblas_dgemm`, **12.8×** `hipBLASLt` FP64), outperforming the datacenter A30's dedicated FP64 Tensor Cores (`cublasDgemm`, 8.59 TFLOPS) by **1.31×**.
+- **NVIDIA GTX 1080 Ti (`sm_61`, zero Tensor Cores):** Even a 2017 Pascal GPU without Tensor Cores uses hardware `DP4A` INT8 instructions (with runtime `TN`/`NN` layout selection) to hit **2.40 TFLOPS** FP64 at $N = 12288$ (**5.91×** `cublasDgemm`, `1.54 s` vs `9.13 s`, and 2.8× faster than the RX 9070 XT's native FP64). On FP32, `cublasSgemm` wins (**11.07** vs **5.00 TFLOPS**) because `DP4A` is only 4× FP32 and $Q = 8$.
+- **Cross-vendor reproducibility:** Ozaki II produces **bit-identical** FP32 results across all three GPUs (AMD RDNA4, NVIDIA Ampere, NVIDIA Pascal) and bit-identical FP64 results between RX 9070 XT and NVIDIA A30 across all 28 tested points, even when GPUs pick different GEMM layouts (`TN` vs `NN`).
 
 ## Repository Layout
 

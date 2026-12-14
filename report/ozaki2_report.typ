@@ -87,7 +87,7 @@ Ozaki Scheme II, introduced by Ozaki, Uchino & Imamura [1], computes $C = A B$ v
 
 + *Scale* ($O(n^2)$): For each row $i$ of $A$ and column $j$ of $B$, choose a power-of-two shift $s^A_i, s^B_j$ so the row/column maximum lands in $[2^(p-1), 2^p)$ ($p = 24$ for FP32, $p = 53$ for FP64), then truncate to exact integers $A', B'$ with $|A'_(i h)|, |B'_(h j)| < 2^p$. *This truncation is the only lossy step.*
 + *Reduce* ($O(Q n^2)$): Pick $Q$ pairwise-coprime moduli $m_c <= 256$ whose product $P = product_(c=1)^Q m_c > 2 K (2^p - 1)^2$. Map every integer entry to its balanced residue in $[-128, 127] subset "INT8"$ using division-free 32-bit Barrett reduction.
-+ *Exact INT8 GEMMs* ($O(Q n^3)$): Execute $Q$ independent `INT8 × INT8 → INT32` matrix multiplies $W_c = U_c V_c^T$ via `hipBLASLt` (AMD) or `cublasGemmEx` (NVIDIA). Because $|u dot v| <= 128^2 = 16384$, `INT32` accumulation is *100% exact* for all $K <= floor((2^31 - 1) \/ 128^2) = 131071$.
++ *Exact INT8 GEMMs* ($O(Q n^3)$): Execute $Q$ independent `INT8 × INT8 → INT32` matrix multiplies via `hipBLASLt` (AMD) or `cublasGemmEx` (NVIDIA), using a one-time per-shape runtime layout check during warm-up to pick whichever of `TN` (transposed $V$) or `NN` (non-transposed $V$) is faster on the target GPU. Because $|u dot v| <= 128^2 = 16384$, `INT32` accumulation is *100% exact* for all $K <= floor((2^31 - 1) \/ 128^2) = 131071$.
 + *Epilogue* ($O(Q n^2)$): Reduce each `INT32` output modulo $m_c$ into 1-byte unsigned residues $R_c in [0, m_c)$ using `int4`/`uchar4` vectorized loads/stores (the final channel $c = Q - 1$ is fused directly into Phase 5).
 + *Reconstruct* ($O(Q n^2)$): Apply the CRT $X = (sum_c R_c C_c) med op("mod") P$ (balanced into $[-P\/2, P\/2]$) via an FP32 quotient estimate plus exact integer wraparound repair, *round once* to IEEE FP32/FP64 via bit-packing (zero FP64 ALU instructions across Phases 1, 2, 4, and 5), and undo the scale $2^(-(s^A_i + s^B_j))$.
 
@@ -112,7 +112,7 @@ All three GPUs ran the same single-source benchmark `ozaki2_bench.cu`, compiled 
 
 #figure(
   image("figures/throughput_sweep_second.png", width: 100%),
-  caption: [Measured FP32 and FP64 throughput on NVIDIA A30 (`sm_80`) across $N = 256..12288$. Ozaki II beats `cublasSgemm` for all $N >= 2048$ (up to 2.09× at $N=4096$ and 1.71× at $N=12288$).],
+  caption: [Measured FP32 and FP64 throughput on NVIDIA A30 (`sm_80`) across $N = 256..12288$. Ozaki II beats `cublasSgemm` for all $N >= 2048$ (1.52× at $N=4096$, 1.67× at $N=8192$, and 1.70× at $N=12288$).],
 )
 
 #figure(
@@ -126,15 +126,15 @@ All three GPUs ran the same single-source benchmark `ozaki2_bench.cu`, compiled 
   stroke: 0.4pt + luma(175),
   inset: 4.0pt,
   [*$N$*], [*Precision*], [*cuBLAS BLAS*], [*cuBLAS TF32*], [*Ozaki II (INT8)*], [*vs. cuBLAS*], [*Err $N(0,1)$ (cuBLAS / Oz2)*], [*Err Skewed (cuBLAS / Oz2)*],
-  [1024], [FP32], [5.79 TF], [20.11 TF], [3.55 TF], [0.61×], [3.3e-7 / *2.0e-7*], [*3.3e-7* / 5.4e-7],
-  [2048], [FP32], [5.87 TF], [33.77 TF], [*7.05 TF*], [*1.20×*], [8.1e-7 / *2.1e-7*], [7.8e-7 / *5.3e-7*],
-  [4096], [FP32], [6.42 TF], [65.05 TF], [*13.40 TF*], [*2.09×*], [1.1e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
-  [8192], [FP32], [9.53 TF], [57.35 TF], [*15.93 TF*], [*1.67×*], [8.2e-7 / *3.2e-7*], [7.8e-7 / *6.1e-7*],
-  [12288], [FP32], [9.42 TF], [54.28 TF], [*16.08 TF*], [*1.71×*], [9.9e-7 / *3.4e-7*], [1.0e-6 / *6.4e-7*],
-  [1024], [FP64], [8.26 TF], [N/A], [2.13 TF], [0.26×], [1.1e-15 / *3.7e-16*], [*1.1e-15* / 1.2e-15],
-  [4096], [FP64], [6.53 TF], [N/A], [5.74 TF], [0.88×], [2.1e-15 / *4.4e-16*], [2.1e-15 / *1.5e-15*],
-  [8192], [FP64], [8.76 TF], [N/A], [7.21 TF], [0.82×], [3.1e-15 / *4.9e-16*], [3.1e-15 / *1.6e-15*],
-  [12288], [FP64], [8.60 TF], [N/A], [7.51 TF], [0.87×], [3.7e-15 / *5.8e-16*], [3.6e-15 / *1.5e-15*],
+  [1024], [FP32], [5.78 TF], [19.91 TF], [3.57 TF], [0.62×], [3.3e-7 / *2.0e-7*], [*3.3e-7* / 5.4e-7],
+  [2048], [FP32], [5.87 TF], [34.30 TF], [*7.04 TF*], [*1.20×*], [8.1e-7 / *2.1e-7*], [7.8e-7 / *5.3e-7*],
+  [4096], [FP32], [6.42 TF], [45.06 TF], [*9.75 TF*], [*1.52×*], [1.1e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
+  [8192], [FP32], [9.53 TF], [58.43 TF], [*15.87 TF*], [*1.67×*], [8.2e-7 / *3.2e-7*], [7.8e-7 / *6.1e-7*],
+  [12288], [FP32], [9.43 TF], [54.26 TF], [*16.07 TF*], [*1.70×*], [9.9e-7 / *3.4e-7*], [1.0e-6 / *6.4e-7*],
+  [1024], [FP64], [8.61 TF], [N/A], [2.23 TF], [0.26×], [1.1e-15 / *3.7e-16*], [*1.1e-15* / 1.2e-15],
+  [4096], [FP64], [6.53 TF], [N/A], [4.44 TF], [0.68×], [2.1e-15 / *4.4e-16*], [2.1e-15 / *1.5e-15*],
+  [8192], [FP64], [8.56 TF], [N/A], [7.17 TF], [0.84×], [3.1e-15 / *4.9e-16*], [3.1e-15 / *1.6e-15*],
+  [12288], [FP64], [8.59 TF], [N/A], [7.51 TF], [0.87×], [3.7e-15 / *5.8e-16*], [3.6e-15 / *1.5e-15*],
 )))
 
 #figure(
@@ -144,9 +144,9 @@ All three GPUs ran the same single-source benchmark `ozaki2_bench.cu`, compiled 
 
 #boxnote[
   *Headline findings on NVIDIA A30 (`simcl1n1`).*
-  (1) *We beat `cublasSgemm` on full IEEE FP32:* Ozaki II reaches *13.40 TFLOPS at $N=4096$ (2.09× `cublasSgemm`)* and *16.08 TFLOPS at $N=12288$ (1.71× `cublasSgemm`, 1.56× above the A30's physical 10.32 TFLOPS FP32 hardware roof)* while delivering *3.0×–5.2× lower error*.
-  (2) *The FP32 speed–accuracy triangle:* `cuBLAS TF32` hits 54.3–65.1 TFLOPS median (5.8×–10.1× faster), but truncates inputs to a 10-bit mantissa and suffers $2.93 times 10^(-4)$ relative error (≈870× worse than Ozaki II). Ozaki II occupies the exact middle ground: faster than `cublasSgemm` _without_ sacrificing IEEE 24-bit precision.
-  (3) *Why A30 FP64 `cublasDgemm` still wins (8.60 vs. 7.51 TFLOPS, 0.87×):* Unlike consumer GPUs, the A30 has real 1:1 datacenter FP64 Tensor Cores (8.60 TFLOPS), while sustained `cublasGemmEx` INT8 throughput reached *≈145–158 TOPS* (45–48% of the 330 TOPS boost spec), likely limited by default `cublasGemmEx` heuristics and boost-clock throttling (note `TF32` similarly drops from 65.1 TFLOPS at $N=4096$ to 54.3 TFLOPS at $N=12288$). At 145 TOPS / 16 = 9.1 TFLOPS GEMM-only ceiling, subtracting 16% $O(n^2)$ work leaves 7.51 TFLOPS (within 13% of dedicated FP64 Tensor Cores, at 6.4× higher accuracy).
+  (1) *We beat `cublasSgemm` on full IEEE FP32:* Ozaki II reaches *15.87 TFLOPS at $N=8192$ (1.67× `cublasSgemm`)* and *16.07 TFLOPS at $N=12288$ (1.70× `cublasSgemm`, 1.56× above the A30's physical 10.32 TFLOPS FP32 hardware roof)* while delivering *3.0×–5.2× lower error*.
+  (2) *The FP32 speed–accuracy triangle:* `cuBLAS TF32` hits 54.3–58.4 TFLOPS at large $N$ (5.8×–6.1× faster), but truncates inputs to a 10-bit mantissa and suffers $2.93 times 10^(-4)$ relative error (≈870× worse than Ozaki II). Ozaki II occupies the exact middle ground: faster than `cublasSgemm` _without_ sacrificing IEEE 24-bit precision.
+  (3) *Why A30 FP64 `cublasDgemm` still wins (8.59 vs. 7.51 TFLOPS, 0.87×):* Unlike consumer GPUs, the A30 has real 1:1 datacenter FP64 Tensor Cores (8.59 TFLOPS), while sustained `cublasGemmEx` INT8 throughput reached *≈144–158 TOPS* (44–48% of the 330 TOPS boost spec), likely limited by default `cublasGemmEx` heuristics and boost-clock throttling. At 144 TOPS / 16 = 9.0 TFLOPS GEMM-only ceiling, subtracting 16% $O(n^2)$ work leaves 7.51 TFLOPS (within 13% of dedicated FP64 Tensor Cores, at 6.4× higher accuracy).
 ]
 
 = Results on AMD RX 9070 XT (`gfx1201`, Consumer GPU)
@@ -168,14 +168,14 @@ All three GPUs ran the same single-source benchmark `ozaki2_bench.cu`, compiled 
   stroke: 0.4pt + luma(175),
   inset: 4.0pt,
   [*$N$*], [*Precision*], [*rocBLAS*], [*hipBLASLt*], [*Ozaki II (INT8)*], [*vs. rocBLAS*], [*Err $N(0,1)$ (Nat / Oz2)*], [*Err Skewed (Nat / Oz2)*],
-  [1024], [FP32], [9.77 TF], [8.28 TF], [6.36 TF], [0.65×], [5.8e-7 / *2.0e-7*], [5.6e-7 / *5.4e-7*],
-  [4096], [FP32], [15.78 TF], [28.28 TF], [*17.51 TF*], [*1.11×*], [1.2e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
-  [8192], [FP32], [15.86 TF], [30.40 TF], [*16.87 TF*], [*1.06×*], [1.6e-6 / *3.2e-7*], [1.6e-6 / *6.1e-7*],
-  [12288], [FP32], [15.69 TF], [29.49 TF], [*23.99 TF*], [*1.53×*], [2.0e-6 / *3.4e-7*], [2.0e-6 / *6.4e-7*],
-  [1024], [FP64], [0.70 TF], [0.30 TF], [2.25 TF], [*3.20×*], [1.1e-15 / *3.7e-16*], [*1.1e-15* / 1.2e-15],
-  [4096], [FP64], [0.81 TF], [0.84 TF], [7.83 TF], [*9.61×*], [2.1e-15 / *4.4e-16*], [2.1e-15 / *1.5e-15*],
-  [8192], [FP64], [0.85 TF], [0.87 TF], [7.95 TF], [*9.35×*], [3.0e-15 / *4.9e-16*], [3.0e-15 / *1.6e-15*],
-  [12288], [FP64], [0.85 TF], [0.88 TF], [*11.25 TF*], [*13.18×*], [3.7e-15 / *5.8e-16*], [3.7e-15 / *1.5e-15*],
+  [1024], [FP32], [4.67 TF], [8.32 TF], [3.52 TF], [0.75×], [5.8e-7 / *2.0e-7*], [5.6e-7 / *5.4e-7*],
+  [4096], [FP32], [15.95 TF], [28.34 TF], [*17.51 TF*], [*1.10×*], [1.2e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
+  [8192], [FP32], [15.78 TF], [30.49 TF], [*22.18 TF*], [*1.41×*], [1.6e-6 / *3.2e-7*], [1.6e-6 / *6.1e-7*],
+  [12288], [FP32], [15.63 TF], [29.50 TF], [*24.00 TF*], [*1.54×*], [2.0e-6 / *3.4e-7*], [2.0e-6 / *6.4e-7*],
+  [2048], [FP64], [0.81 TF], [0.78 TF], [*5.74 TF*], [*7.12×*], [1.5e-15 / *4.0e-16*], [1.5e-15 / *1.4e-15*],
+  [4096], [FP64], [0.81 TF], [0.84 TF], [*7.81 TF*], [*9.58×*], [2.1e-15 / *4.4e-16*], [2.1e-15 / *1.5e-15*],
+  [8192], [FP64], [0.85 TF], [0.87 TF], [*9.90 TF*], [*11.62×*], [3.0e-15 / *4.9e-16*], [3.0e-15 / *1.6e-15*],
+  [12288], [FP64], [0.85 TF], [0.88 TF], [*11.27 TF*], [*13.19×*], [3.7e-15 / *5.8e-16*], [3.7e-15 / *1.5e-15*],
 ))
 #text(size: 8.1pt, fill: luma(90))[Note: Unlike FP32 (where `hipBLASLt` ships 140 KB tuned dual-issue kernels), `hipBLASLt` ships only a single generic 13–17 KB FP64 kernel (`found = 1`) for `gfx1201`, and both `rocBLAS` and `hipBLASLt` hit the same 1/32-rate RDNA4 FP64 vector hardware ceiling (0.85–0.88 TFLOPS sustained, with no FP64 WMMA instructions).]
 ]
@@ -192,7 +192,7 @@ To test how far the method reaches on older, widely affordable hardware without 
 
 #figure(
   image("figures/throughput_sweep_third.png", width: 100%),
-  caption: [Measured FP32 and FP64 throughput on NVIDIA GTX 1080 Ti (`sm_61`, zero Tensor Cores). On FP32, `cublasSgemm` wins easily (11.08 TF) because `DP4A` is only 4× FP32 and $Q = 8$. On FP64, Ozaki II reaches 1.85 TFLOPS at $N = 4096$ (4.55× `cublasDgemm`, 4.92× at $N = 2048$) before `cublasGemmEx` selects a slower kernel at non-power-of-two $N = 12288$ (0.79 TF, 1.96×).],
+  caption: [Measured FP32 and FP64 throughput on NVIDIA GTX 1080 Ti (`sm_61`, zero Tensor Cores). On FP32, `cublasSgemm` wins easily (11.07 TF vs. 5.00 TF) because `DP4A` is only 4× FP32 and $Q = 8$. On FP64, runtime `NN` layout selection lets Ozaki II scale smoothly all the way to 2.40 TFLOPS at $N = 12288$ (5.91× `cublasDgemm`).],
 )
 
 #block(breakable: false, align(center, table(
@@ -201,22 +201,22 @@ To test how far the method reaches on older, widely affordable hardware without 
   stroke: 0.4pt + luma(175),
   inset: 4.0pt,
   [*$N$*], [*Precision*], [*cuBLAS*], [*Ozaki II (`DP4A`)*], [*vs. cuBLAS*], [*Err $N(0,1)$ (cuBLAS / Oz2)*], [*Err Skewed (cuBLAS / Oz2)*],
-  [2048], [FP32], [*8.65 TF*], [2.98 TF], [0.34×], [8.1e-7 / *2.1e-7*], [7.8e-7 / *5.3e-7*],
-  [4096], [FP32], [*9.02 TF*], [4.03 TF], [0.45×], [1.2e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
-  [8192], [FP32], [*9.77 TF*], [3.14 TF], [0.32×], [1.6e-6 / *3.2e-7*], [1.6e-6 / *6.1e-7*],
-  [12288], [FP32], [*11.08 TF*], [1.60 TF], [0.14×], [2.0e-6 / *3.4e-7*], [2.0e-6 / *6.4e-7*],
-  [1024], [FP64], [0.31 TF], [*1.00 TF*], [*3.22×*], [1.1e-15 / *3.7e-16*], [1.1e-15 / *1.2e-15*],
-  [2048], [FP64], [0.33 TF], [*1.62 TF*], [*4.92×*], [1.5e-15 / *4.0e-16*], [1.4e-15 / *1.4e-15*],
-  [4096], [FP64], [0.41 TF], [*1.85 TF*], [*4.55×*], [2.1e-15 / *4.4e-16*], [2.1e-15 / *1.5e-15*],
-  [8192], [FP64], [0.41 TF], [*1.52 TF*], [*3.74×*], [3.1e-15 / *4.9e-16*], [3.1e-15 / *1.6e-15*],
-  [12288], [FP64], [0.41 TF], [*0.79 TF*], [*1.96×*], [3.7e-15 / *5.8e-16*], [3.6e-15 / *1.5e-15*],
+  [2048], [FP32], [*8.70 TF*], [3.12 TF], [0.36×], [8.1e-7 / *2.1e-7*], [7.8e-7 / *5.3e-7*],
+  [4096], [FP32], [*9.17 TF*], [4.52 TF], [0.49×], [1.2e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
+  [8192], [FP32], [*9.81 TF*], [4.95 TF], [0.50×], [1.6e-6 / *3.2e-7*], [1.6e-6 / *6.1e-7*],
+  [12288], [FP32], [*11.07 TF*], [5.00 TF], [0.45×], [2.0e-6 / *3.4e-7*], [2.0e-6 / *6.4e-7*],
+  [1024], [FP64], [0.31 TF], [*1.02 TF*], [*3.30×*], [1.1e-15 / *3.7e-16*], [1.1e-15 / *1.2e-15*],
+  [2048], [FP64], [0.37 TF], [*1.69 TF*], [*4.56×*], [1.5e-15 / *4.0e-16*], [1.4e-15 / *1.4e-15*],
+  [4096], [FP64], [0.40 TF], [*2.01 TF*], [*4.99×*], [2.1e-15 / *4.4e-16*], [2.1e-15 / *1.5e-15*],
+  [8192], [FP64], [0.41 TF], [*2.34 TF*], [*5.75×*], [3.1e-15 / *4.9e-16*], [3.1e-15 / *1.6e-15*],
+  [12288], [FP64], [0.41 TF], [*2.40 TF*], [*5.91×*], [3.7e-15 / *5.8e-16*], [3.6e-15 / *1.5e-15*],
 )))
 
 #boxnote[
   *Headline findings on GTX 1080 Ti (`sm_61`).*
-  (1) *No Tensor Cores required for an FP64 win:* Sustaining ≈40 TOPS on Pascal `DP4A` CUDA cores pushes Ozaki II FP64 to *1.85 TFLOPS* at $N = 4096$ (*4.55×* `cublasDgemm`, and *4.92×* at $N = 2048$), more than *2× faster than the 2025 RX 9070 XT's native FP64* (0.85–0.88 TFLOPS) on a used ≈\$130–\$200 card, with 4.8×–6.4× lower error than `cublasDgemm`.
-  (2) *Clean confirmation of the $"Peak"_"INT8" \/ Q$ roofline:* Because `DP4A` is only 4× FP32 and FP32 emulation needs $Q = 8$ GEMMs, Ozaki II FP32 peaks at 4.03 TFLOPS (0.45× `cublasSgemm`), confirming that emulation only beats native BLAS when $"Peak"_"INT8" \/ Q > "Peak"_"native"$.
-  (3) *Library-heuristic cliff at $N = 12288$:* On `sm_61`, default `cublasGemmEx` drops from ≈40 TOPS at $N = 4096$ to ≈13 TOPS at non-power-of-two $N = 12288$ (96–97% of runtime spent in Phase 3), illustrating how sensitive Ozaki II is to backend INT8 kernel selection.
+  (1) *No Tensor Cores required for a nearly 6× FP64 win:* Sustaining ≈42–43 TOPS on Pascal `DP4A` CUDA cores pushes Ozaki II FP64 smoothly up to *2.40 TFLOPS* at $N = 12288$ (*5.91×* `cublasDgemm`, cutting runtime from 9.13 s to 1.54 s), *2.8× faster than the 2025 RX 9070 XT's native FP64* (0.85–0.88 TFLOPS) on a used ≈\$130–\$200 card, with 6.4× lower error than `cublasDgemm`.
+  (2) *Clean confirmation of the $"Peak"_"INT8" \/ Q$ roofline:* Because `DP4A` is only 4× FP32 and FP32 emulation needs $Q = 8$ GEMMs, Ozaki II FP32 saturates at 5.00 TFLOPS (0.45×–0.50× `cublasSgemm`), confirming that emulation only beats native BLAS when $"Peak"_"INT8" \/ Q > "Peak"_"native"$.
+  (3) *Why runtime `TN` vs. `NN` layout selection mattered (3× speedup):* With a fixed `TN` layout (`V` transposed), `cublasGemmEx` on `sm_61` dropped to 13 TOPS (0.79 TFLOPS FP64) at $N = 12288$. Adding a portable, zero-`#ifdef` warm-up check that selects `NN` (non-transposed $V$) jumped GTX 1080 Ti $N = 12288$ by *3.0×* (0.79 → 2.40 TFLOPS FP64; 1.60 → 5.00 TFLOPS FP32) and simultaneously raised RX 9070 XT $N = 8192$ by *+25%–33%* (7.95 → 9.90 TFLOPS FP64; 16.87 → 22.18 TFLOPS FP32).
 ]
 
 #pagebreak()
@@ -224,16 +224,16 @@ To test how far the method reaches on older, widely affordable hardware without 
 
 #figure(
   image("figures/gpu_comparison.png", width: 100%),
-  caption: [Side-by-side comparison at the largest tested matrix size ($N = 12288$, median of 5 runs) on a shared y-axis for full IEEE FP32 (left) and FP64 (right). On A30, Ozaki II beats `cublasSgemm` by 1.71× (16.08 vs. 9.42 TFLOPS); on FP64, the consumer RX 9070 XT running Ozaki II (11.25 TFLOPS) outperforms both its own native FP64 (0.85–0.88 TFLOPS) by ≈13× and the datacenter A30's dedicated FP64 Tensor Cores (`cublasDgemm`, 8.60 TFLOPS) by 31%. Note that GTX 1080 Ti peaks earlier at $N = 4096$ (1.85 TFLOPS FP64, 4.55× native) before `cublasGemmEx` drops on $N = 12288$.],
+  caption: [Side-by-side comparison at the largest tested matrix size ($N = 12288$, median of 5 runs) on a shared y-axis for full IEEE FP32 (left) and FP64 (right). On A30, Ozaki II beats `cublasSgemm` by 1.70× (16.07 vs. 9.43 TFLOPS); on FP64, the consumer RX 9070 XT running Ozaki II (11.27 TFLOPS) outperforms both its own native FP64 (0.85–0.88 TFLOPS) by ≈13× and the datacenter A30's dedicated FP64 Tensor Cores (`cublasDgemm`, 8.59 TFLOPS) by 31%, while the 2017 GTX 1080 Ti reaches 2.40 TFLOPS (5.91× `cublasDgemm`) with zero Tensor Cores.],
 )
 
 Putting all three GPUs side by side reveals five architectural lessons that go far beyond standard roofline models:
 
-+ *Consumer gaming silicon can beat datacenter FP64 Tensor Cores:* The RX 9070 XT has heavily throttled native FP64 (0.85 TFLOPS in `rocBLAS`, 0.88 TFLOPS in `hipBLASLt`), yet its RDNA4 INT8 matrix cores sustain *241–247 TOPS* via `hipBLASLt`, driving Ozaki II FP64 to *11.25 TFLOPS* (*13.18×* `rocblas_dgemm`, *12.8×* `hipBLASLt` FP64, and *1.31× faster* than the NVIDIA A30's dedicated `cublasDgemm` FP64 Tensor Cores at 8.60 TFLOPS!).
-+ *Even pre-Tensor-Core GPUs get a major FP64 boost via `DP4A`:* The 2017 GTX 1080 Ti has zero Tensor Cores, yet `DP4A` INT8 still yields *1.62–1.85 TFLOPS* of full IEEE FP64 at $N = 2048$–$4096$ (*4.55×–4.92×* `cublasDgemm`). At the same time, its native `cublasSgemm` reaches *11.08 TFLOPS* at $N = 12288$, slightly exceeding the A30's strict IEEE `cublasSgemm` (9.42 TFLOPS), while Ozaki II FP32 is slower (0.45× peak) exactly as predicted by $"Peak"_"INT8" \/ 8 < "Peak"_"FP32"$.
-+ *Beating `cublasSgemm` is a real hardware-level win on A30, whereas on RX 9070 XT it is nuanced:* On A30, `cublasSgemm` already runs at 91.3% of the physical FP32 peak (9.42 / 10.32 TFLOPS), so Ozaki II's *16.08 TFLOPS* (1.71× at $N=12288$, 2.09× at $N=4096$) genuinely surpasses the FP32 pipeline roof. On RX 9070 XT, Ozaki II (23.99 TFLOPS) beats `rocblas_sgemm` (15.69 TFLOPS, which ships generic fallback `gfx1201` kernels in ROCm without `hipBLASLt` linkage) by 1.53×, but trails tuned `hipBLASLt` FP32 (29.49 TFLOPS) because RDNA4 has a massive native dual-issue FP32 vector unit (48.7 TFLOPS peak).
-+ *HBM2 vs. GDDR6/GDDR5X and sustained INT8 throughput show up directly in the 5-phase breakdown:* At $N=12288$ (FP64), A30's 933 GB/s HBM2 trims the $O(n^2)$ memory-bound phases (`scale + reduce + epilogue + reconstruct`) to 80.0 ms (16% of runtime) vs. 88.2 ms (26%) on RX 9070 XT's GDDR6, yet RX 9070 XT wins overall (329.7 ms vs. 494.4 ms) because Phase 3 sustains 241 TOPS on RX 9070 XT vs. ≈145 TOPS on A30 (`cublasGemmEx`). On GTX 1080 Ti, Phase 3 takes 96% of runtime at $N = 12288$ because `cublasGemmEx` picks a slow legacy tile. Using `cublasLtMatmul` with workspace autotuning on NVIDIA GPUs could narrow these Phase-3 gaps further.
-+ *Exact cross-vendor reproducibility:* Comparing `rx9070xt_accuracy.csv`, `a30_accuracy.csv`, and `gtx1080ti_accuracy.csv` shows that Ozaki II produced *identical* FP32 relative Frobenius errors across every $N$ and distribution on all three GPUs (e.g., `3.35688e-07` at $N=12288$), and identical FP64 errors across all 14 points between RX 9070 XT and A30 (matching GTX 1080 Ti to 4–5 digits, with the 5th-digit difference coming solely from host `libm` input generation in `std::normal_distribution<double>`). Because integer addition is associative and CRT reconstruction rounds once, results are invariant to GEMM tile order and split-K, unlike native BLAS, where `cuBLAS` switches reduction trees between $N=4096$ (`1.15e-6`) and $N=8192$ (`8.16e-7`), diverging from `rocBLAS` (`1.63e-6`).
++ *Consumer gaming silicon can beat datacenter FP64 Tensor Cores:* The RX 9070 XT has heavily throttled native FP64 (0.85 TFLOPS in `rocBLAS`, 0.88 TFLOPS in `hipBLASLt`), yet its RDNA4 INT8 matrix cores sustain *241–247 TOPS* via `hipBLASLt`, driving Ozaki II FP64 to *11.27 TFLOPS* (*13.19×* `rocblas_dgemm`, *12.8×* `hipBLASLt` FP64, and *1.31× faster* than the NVIDIA A30's dedicated `cublasDgemm` FP64 Tensor Cores at 8.59 TFLOPS!).
++ *Even pre-Tensor-Core GPUs get a ≈6× FP64 boost via `DP4A`:* The 2017 GTX 1080 Ti has zero Tensor Cores, yet `DP4A` INT8 with `NN` layout yields *2.40 TFLOPS* of full IEEE FP64 at $N = 12288$ (*5.91×* `cublasDgemm`, 2.8× the RX 9070 XT's native FP64). At the same time, its native `cublasSgemm` reaches *11.07 TFLOPS*, slightly exceeding the A30's strict IEEE `cublasSgemm` (9.43 TFLOPS), while Ozaki II FP32 saturates at 5.00 TFLOPS (0.45×–0.50×) exactly as predicted by $"Peak"_"INT8" \/ 8 < "Peak"_"FP32"$.
++ *Beating `cublasSgemm` is a real hardware-level win on A30, whereas on RX 9070 XT it is nuanced:* On A30, `cublasSgemm` already runs at 91.4% of the physical FP32 peak (9.43 / 10.32 TFLOPS), so Ozaki II's *16.07 TFLOPS* (1.70× at $N=12288$, 1.67× at $N=8192$) genuinely surpasses the FP32 pipeline roof. On RX 9070 XT, Ozaki II (24.00 TFLOPS) beats `rocblas_sgemm` (15.63 TFLOPS, which ships generic fallback `gfx1201` kernels in ROCm without `hipBLASLt` linkage) by 1.54×, but trails tuned `hipBLASLt` FP32 (29.50 TFLOPS) because RDNA4 has a massive native dual-issue FP32 vector unit (48.7 TFLOPS peak).
++ *HBM2 vs. GDDR6/GDDR5X and sustained INT8 throughput show up directly in the 5-phase breakdown:* At $N=12288$ (FP64), A30's 933 GB/s HBM2 trims the $O(n^2)$ memory-bound phases (`scale + reduce + epilogue + reconstruct`) to 80.1 ms (16% of runtime) vs. 84.0 ms (25%) on RX 9070 XT's GDDR6, yet RX 9070 XT wins overall (329.4 ms vs. 494.2 ms) because Phase 3 sustains ≈241 TOPS on RX 9070 XT vs. ≈144 TOPS on A30 (`cublasGemmEx`). On GTX 1080 Ti (484 GB/s GDDR5X), the $O(n^2)$ phases take only 151.9 ms (10% of the 1544 ms runtime) while Phase 3 sustains ≈42.6 TOPS. Using `cublasLtMatmul` with workspace autotuning on A30 could narrow its Phase-3 gap further.
++ *Exact cross-vendor reproducibility (even across different GEMM layouts):* Comparing `rx9070xt_accuracy.csv`, `a30_accuracy.csv`, and `gtx1080ti_accuracy.csv` shows that Ozaki II produced *identical* FP32 relative Frobenius errors across every $N$ and distribution on all three GPUs (e.g., `3.35688e-07` at $N=12288$), and identical FP64 errors across all 14 points between RX 9070 XT and A30 (matching GTX 1080 Ti to 4–5 digits, with the 5th-digit difference coming solely from host `libm` input generation in `std::normal_distribution<double>`), even when one GPU runs `TN` and another runs `NN`. Because integer addition is associative and CRT reconstruction rounds once, results are invariant to GEMM layout, tile order, and split-K, unlike native BLAS, where `cuBLAS` switches reduction trees between $N=4096$ (`1.15e-6`) and $N=8192$ (`8.16e-7`), diverging from `rocBLAS` (`1.63e-6`).
 
 #pagebreak()
 = Trade-offs, Roofline Implications, and Honest Limitations
@@ -249,7 +249,7 @@ Putting all three GPUs side by side reveals five architectural lessons that go f
 
 #boxnote[
   *Takeaway for the GEMM roofline model.*
-  The classical roofline for `SGEMM` / `DGEMM` treats the native FP32/FP64 execution pipeline (10.32 TFLOPS on NVIDIA A30; 0.88 TFLOPS FP64 on RX 9070 XT) as the hard compute ceiling, and within that pipeline `cuBLAS` truly is near-optimal (≈92% of peak). Ozaki Scheme II [1,~2] shows that when hardware devotes 30×–250× more throughput to INT8 matrix cores than to IEEE FP32/FP64 units, *the effective compute roof for IEEE-accurate GEMM is no longer the native FP32/FP64 peak, but $"Peak"_"INT8" \/ Q$*: letting a minimal single-source implementation beat `cublasSgemm` by *1.71×–2.09×* on the lecture's NVIDIA A30 (and exceed its physical FP32 peak by *1.56×*) with *3×–5× lower error* and exact cross-vendor reproducibility.
+  The classical roofline for `SGEMM` / `DGEMM` treats the native FP32/FP64 execution pipeline (10.32 TFLOPS on NVIDIA A30; 0.88 TFLOPS FP64 on RX 9070 XT; 0.41 TFLOPS FP64 on GTX 1080 Ti) as the hard compute ceiling, and within that pipeline `cuBLAS` truly is near-optimal (≈92% of peak). Ozaki Scheme II [1,~2] shows that when hardware devotes 30×–250× more throughput to INT8 matrix cores (or 4× via Pascal `DP4A`) than to IEEE FP32/FP64 units, *the effective compute roof for IEEE-accurate GEMM is no longer the native FP32/FP64 peak, but $"Peak"_"INT8" \/ Q$*: letting a minimal single-source implementation beat `cublasSgemm` by *1.70×* on the lecture's NVIDIA A30 (exceeding its physical FP32 peak by *1.56×*), beat `cublasDgemm` by *5.91×* on a 2017 GTX 1080 Ti with zero Tensor Cores, and beat `rocblas_dgemm` by *13.19×* on an RX 9070 XT, all with *3×–6× lower error* and exact cross-vendor reproducibility.
 ]
 
 #v(0.6em)

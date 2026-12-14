@@ -501,6 +501,18 @@ __global__ void reduce_A_kernel(const T* A, const int* shiftA, int M, int K, int
         U[c * plane_size + (size_t)i * Kp + h] = reduce_one<T>(iv, cb, c);
 }
 
+// V[c, h, j] = B'[h, j] mod m_c (non-transposed row-major Kp x Np, coalesced reads & writes for NN INT8 GEMM).
+template <class T>
+__global__ void reduce_B_nn_kernel(const T* B, const int* shiftB, int K, int N, int Np, size_t plane_size,
+                                   ChannelBatch cb, int8_t* V) {
+    const int h = blockIdx.y;
+    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= Np) return;
+    const IntFor<T> iv = (h < K && j < N) ? scale_trunc(B[(size_t)h * N + j], shiftB[j]) : 0;
+    for (int c = 0; c < cb.count; c++)
+        V[c * plane_size + (size_t)h * Np + j] = reduce_one<T>(iv, cb, c);
+}
+
 // V[c, j, h] = B'[h, j] mod m_c (transposed via 32x32 shared tile so both reads from B and writes to V are coalesced).
 template <class T>
 __global__ void reduce_B_kernel(const T* B, const int* shiftB, int K, int N, int Kp, size_t plane_size,
@@ -613,6 +625,7 @@ struct LtPlan {
     hipblasLtMatmulDesc_t desc = nullptr;
     hipblasLtMatrixLayout_t layA = nullptr, layB = nullptr, layC = nullptr;
     hipblasLtMatmulAlgo_t algo{};
+    hipblasOperation_t opA_cached = HIPBLAS_OP_N, opB_cached = HIPBLAS_OP_N;
     int M = 0, N = 0, K = 0;
 
     void clear() {
@@ -629,7 +642,7 @@ struct LtPlan {
     void prepare(hipblasLtHandle_t h, size_t ws_bytes, hipblasComputeType_t compute, hipDataType scale_t,
                  hipDataType ab_t, hipDataType c_t, hipblasOperation_t opA, hipblasOperation_t opB,
                  int m, int n, int k, const char* tag) {
-        if (desc && M == m && N == n && K == k) return;
+        if (desc && M == m && N == n && K == k && opA_cached == opA && opB_cached == opB) return;
         clear();
         check_blaslt(hipblasLtMatmulDescCreate(&desc, compute, scale_t), tag);
         if (opA != HIPBLAS_OP_N)
@@ -654,6 +667,7 @@ struct LtPlan {
         check_blaslt(st, tag);
         if (found == 0) throw std::runtime_error(std::string("hipBLASLt found no heuristic for ") + tag);
         algo = heur[0].algo;
+        opA_cached = opA; opB_cached = opB;
         M = m; N = n; K = k;
     }
 
@@ -762,6 +776,8 @@ class OzakiEngine {
     uint8_t* R_ = nullptr;
     int *shiftA_ = nullptr, *shiftB_ = nullptr;
     size_t capU_ = 0, capV_ = 0, capW_ = 0, capR_ = 0, capSA_ = 0, capSB_ = 0;
+    int tuned_M_ = 0, tuned_N_ = 0, tuned_K_ = 0;
+    bool use_nn_ = false; // Auto-selected per (Mp, Np, Kp): false = TN (V transposed Np x Kp), true = NN (V row-major Kp x Np)
 
 #if defined(OZ2_GPU_HIP) && defined(OZ2_HAS_HIPBLASLT)
     hipblasLtHandle_t blaslt_ = nullptr;
@@ -778,25 +794,56 @@ class OzakiEngine {
         }
     }
 
-    // Exact INT8 x INT8 -> INT32 GEMM: W(Mp x Np, row-major) = U(Mp x Kp) * V(Np x Kp)^T.
-    void int8_gemm(const int8_t* Uc, const int8_t* Vc, int Mp, int Np, int Kp) {
+    // Exact INT8 x INT8 -> INT32 GEMM supporting both TN (V transposed Np x Kp) and NN (V row-major Kp x Np).
+    // Returns false if a layout is rejected by the backend (e.g., TN-only Tensor Core paths).
+    bool try_int8_gemm(bool use_nn, const int8_t* Uc, const int8_t* Vc, int Mp, int Np, int Kp) {
         const int32_t one = 1, zero = 0;
 #if defined(OZ2_GPU_HIP)
 #if defined(OZ2_HAS_HIPBLASLT)
-        lt_i8_.prepare(blaslt_, lt_ws_bytes_, HIPBLAS_COMPUTE_32I, HIP_R_32I, HIP_R_8I, HIP_R_32I,
-                       HIPBLAS_OP_T, HIPBLAS_OP_N, Np, Mp, Kp, "hipBLASLt INT8");
-        lt_i8_.run(blaslt_, &one, Vc, Uc, &zero, W_, lt_ws_, lt_ws_bytes_, "hipBLASLt INT8");
+        try {
+            const hipblasOperation_t opA = use_nn ? HIPBLAS_OP_N : HIPBLAS_OP_T;
+            lt_i8_.prepare(blaslt_, lt_ws_bytes_, HIPBLAS_COMPUTE_32I, HIP_R_32I, HIP_R_8I, HIP_R_32I,
+                           opA, HIPBLAS_OP_N, Np, Mp, Kp, "hipBLASLt INT8");
+            lt_i8_.run(blaslt_, &one, Vc, Uc, &zero, W_, lt_ws_, lt_ws_bytes_, "hipBLASLt INT8");
+            return true;
+        } catch (...) { return false; }
 #else
-        check_blas(rocblas_gemm_ex(blas_, rocblas_operation_transpose, rocblas_operation_none, Np, Mp, Kp, &one, Vc,
-                                   rocblas_datatype_i8_r, Kp, Uc, rocblas_datatype_i8_r, Kp, &zero, W_,
-                                   rocblas_datatype_i32_r, Np, W_, rocblas_datatype_i32_r, Np, rocblas_datatype_i32_r,
-                                   rocblas_gemm_algo_standard, 0, 0), "rocblas_gemm_ex (int8)");
+        const rocblas_operation opA = use_nn ? rocblas_operation_none : rocblas_operation_transpose;
+        const int ldV = use_nn ? Np : Kp;
+        return rocblas_gemm_ex(blas_, opA, rocblas_operation_none, Np, Mp, Kp, &one, Vc,
+                               rocblas_datatype_i8_r, ldV, Uc, rocblas_datatype_i8_r, Kp, &zero, W_,
+                               rocblas_datatype_i32_r, Np, W_, rocblas_datatype_i32_r, Np, rocblas_datatype_i32_r,
+                               rocblas_gemm_algo_standard, 0, 0) == rocblas_status_success;
 #endif
 #else
-        check_blas(cublasGemmEx(blas_, CUBLAS_OP_T, CUBLAS_OP_N, Np, Mp, Kp, &one, Vc, CUDA_R_8I, Kp, Uc, CUDA_R_8I, Kp,
-                                &zero, W_, CUDA_R_32I, Np, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT_TENSOR_OP),
-                   "cublasGemmEx (int8)");
+        const cublasOperation_t opA = use_nn ? CUBLAS_OP_N : CUBLAS_OP_T;
+        const int ldV = use_nn ? Np : Kp;
+        return cublasGemmEx(blas_, opA, CUBLAS_OP_N, Np, Mp, Kp, &one, Vc, CUDA_R_8I, ldV, Uc, CUDA_R_8I, Kp,
+                            &zero, W_, CUDA_R_32I, Np, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT_TENSOR_OP)
+               == CUBLAS_STATUS_SUCCESS;
 #endif
+    }
+
+    void int8_gemm(const int8_t* Uc, const int8_t* Vc, int Mp, int Np, int Kp) {
+        if (!try_int8_gemm(use_nn_, Uc, Vc, Mp, Np, Kp))
+            throw std::runtime_error("INT8 GEMM failed for selected layout");
+    }
+
+    // One-time per-shape runtime layout selection (runs during warm-up outside timed reps; zero GPU-specific #ifdefs).
+    void tune_int8_layout(int Mp, int Np, int Kp) {
+        auto bench_layout = [&](bool nn) -> double {
+            if (!try_int8_gemm(nn, U_, V_, Mp, Np, Kp)) return 1e30;
+            check_gpu(gpuDeviceSynchronize(), "tune warmup");
+            const double t0 = now_sec();
+            for (int r = 0; r < 2; r++)
+                if (!try_int8_gemm(nn, U_, V_, Mp, Np, Kp)) return 1e30;
+            check_gpu(gpuDeviceSynchronize(), "tune sync");
+            return now_sec() - t0;
+        };
+        const double t_tn = bench_layout(false);
+        const double t_nn = bench_layout(true);
+        use_nn_ = (t_nn < t_tn);
+        tuned_M_ = Mp; tuned_N_ = Np; tuned_K_ = Kp;
     }
 
     template <class T, class CrtParamsT>
@@ -833,6 +880,16 @@ class OzakiEngine {
         check_gpu(gpuGetLastError(), "scale kernels");
         lap(pt.scale);
 
+        // One-time per-shape layout autotuning (TN vs NN) on real residues during warm-up (zero timed overhead).
+        if (tuned_M_ != Mp || tuned_N_ != Np || tuned_K_ != Kp) {
+            ChannelBatch cb1 = make_batch(moduli, 0, 1);
+            reduce_A_kernel<T><<<dim3((Kp + 255) / 256, Mp), 256>>>(A, shiftA_, M, K, Kp, planeU, cb1, U_);
+            reduce_B_nn_kernel<T><<<dim3((Np + 255) / 256, Kp), 256>>>(B, shiftB_, K, N, Np, planeV, cb1, V_);
+            check_gpu(gpuGetLastError(), "tune reduce");
+            tune_int8_layout(Mp, Np, Kp);
+            if (profile) t0 = now_sec();
+        }
+
         uint32_t m_last = 0, mu_last = 0;
         for (int c0 = 0; c0 < channels; c0 += batch) {
             const int cnt = std::min(batch, channels - c0);
@@ -840,7 +897,10 @@ class OzakiEngine {
 
             // Phase 2: Single-pass Zero-FP64 Reduce
             reduce_A_kernel<T><<<dim3((Kp + 255) / 256, Mp), 256>>>(A, shiftA_, M, K, Kp, planeU, cb, U_);
-            reduce_B_kernel<T><<<dim3(Np / 32, Kp / 32), dim3(32, 8)>>>(B, shiftB_, K, N, Kp, planeV, cb, V_);
+            if (use_nn_)
+                reduce_B_nn_kernel<T><<<dim3((Np + 255) / 256, Kp), 256>>>(B, shiftB_, K, N, Np, planeV, cb, V_);
+            else
+                reduce_B_kernel<T><<<dim3(Np / 32, Kp / 32), dim3(32, 8)>>>(B, shiftB_, K, N, Kp, planeV, cb, V_);
             check_gpu(gpuGetLastError(), "reduce kernels");
             lap(pt.reduce);
 
