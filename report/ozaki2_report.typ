@@ -224,7 +224,12 @@ To test how far the method reaches on older, widely affordable hardware without 
 
 #figure(
   image("figures/gpu_comparison.png", width: 100%),
-  caption: [Side-by-side comparison at the largest tested matrix size ($N = 12288$, median of 5 runs) on a shared y-axis for full IEEE FP32 (left) and FP64 (right). On A30, Ozaki II beats `cublasSgemm` by 1.70× (16.07 vs. 9.43 TFLOPS); on FP64, the consumer RX 9070 XT running Ozaki II (11.27 TFLOPS) outperforms both its own native FP64 (0.85–0.88 TFLOPS) by ≈13× and the datacenter A30's dedicated FP64 Tensor Cores (`cublasDgemm`, 8.59 TFLOPS) by 31%, while the 2017 GTX 1080 Ti reaches 2.40 TFLOPS (5.91× `cublasDgemm`) with zero Tensor Cores.],
+  caption: [Absolute throughput at the largest tested matrix size ($N = 12288$, median of 5 runs) on a shared y-axis for full IEEE FP32 (left) and FP64 (right). On A30, Ozaki II beats `cublasSgemm` by 1.70× (16.07 vs. 9.43 TFLOPS); on FP64, the consumer RX 9070 XT running Ozaki II (11.27 TFLOPS) outperforms both its own native FP64 (0.85–0.88 TFLOPS) by ≈13× and the datacenter A30's dedicated FP64 Tensor Cores (`cublasDgemm`, 8.59 TFLOPS) by 31%, while the 2017 GTX 1080 Ti reaches 2.40 TFLOPS (5.91× `cublasDgemm`) with zero Tensor Cores.],
+)
+
+#figure(
+  image("figures/speedup_comparison.png", width: 100%),
+  caption: [Relative speedup of Ozaki II over each GPU's fastest native vendor BLAS at $N = 12288$ (`hipBLASLt` on RX 9070 XT; `cuBLAS` on A30 and GTX 1080 Ti). Blue bars exceed 1.0× parity: A30 wins on FP32 (1.70×), while both consumer GPUs win heavily on FP64 (12.82× on RX 9070 XT, 5.91× on GTX 1080 Ti).],
 )
 
 Putting all three GPUs side by side reveals five architectural lessons that go far beyond standard roofline models:
@@ -235,7 +240,6 @@ Putting all three GPUs side by side reveals five architectural lessons that go f
 + *HBM2 vs. GDDR6/GDDR5X and sustained INT8 throughput show up directly in the 5-phase breakdown:* At $N=12288$ (FP64), A30's 933 GB/s HBM2 trims the $O(n^2)$ memory-bound phases (`scale + reduce + epilogue + reconstruct`) to 80.1 ms (16% of runtime) vs. 84.0 ms (25%) on RX 9070 XT's GDDR6, yet RX 9070 XT wins overall (329.4 ms vs. 494.2 ms) because Phase 3 sustains ≈241 TOPS on RX 9070 XT vs. ≈144 TOPS on A30 (`cublasGemmEx`). On GTX 1080 Ti (484 GB/s GDDR5X), the $O(n^2)$ phases take only 151.9 ms (10% of the 1544 ms runtime) while Phase 3 sustains ≈42.6 TOPS. Using `cublasLtMatmul` with workspace autotuning on A30 could narrow its Phase-3 gap further.
 + *Exact cross-vendor reproducibility (even across different GEMM layouts):* Comparing `rx9070xt_accuracy.csv`, `a30_accuracy.csv`, and `gtx1080ti_accuracy.csv` shows that Ozaki II produced *identical* FP32 relative Frobenius errors across every $N$ and distribution on all three GPUs (e.g., `3.35688e-07` at $N=12288$), and identical FP64 errors across all 14 points between RX 9070 XT and A30 (matching GTX 1080 Ti to 4–5 digits, with the 5th-digit difference coming solely from host `libm` input generation in `std::normal_distribution<double>`), even when one GPU runs `TN` and another runs `NN`. Because integer addition is associative and CRT reconstruction rounds once, results are invariant to GEMM layout, tile order, and split-K, unlike native BLAS, where `cuBLAS` switches reduction trees between $N=4096$ (`1.15e-6`) and $N=8192$ (`8.16e-7`), diverging from `rocBLAS` (`1.63e-6`).
 
-#pagebreak()
 = Trade-offs, Roofline Implications, and Honest Limitations
 
 #boxwarn[

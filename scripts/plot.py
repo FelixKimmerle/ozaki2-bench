@@ -329,6 +329,61 @@ def plot_gpu_comparison(datasets, out_path: Path):
     print(f"Wrote {out_path}")
 
 
+def plot_speedup_comparison(datasets, out_path: Path):
+    """Relative speedup of Ozaki II over best native BLAS (hipBLASLt when present, else cuBLAS/rocBLAS) at largest shared N."""
+    shared_n = sorted(set.intersection(*(set(r["N"] for r in rows) for rows in datasets)))
+    if not shared_n:
+        return
+    target_n = shared_n[-1]
+    groups = [short_gpu(rows[0]["gpu"]) for rows in datasets]
+
+    fig, axes = plt.subplots(1, 2, figsize=(10.6, 3.6))
+    for ax, prec, title in [
+        (axes[0], "fp32", f"FP32 Speedup vs. Best Native BLAS (N = {target_n})"),
+        (axes[1], "fp64", f"FP64 Speedup vs. Best Native BLAS (N = {target_n})"),
+    ]:
+        def get_tf(rows, method):
+            m = [r["tflops_med"] for r in rows if r["precision"] == prec and r["method"] == method and r["N"] == target_n]
+            return m[0] if m else 0.0
+
+        speedups = []
+        sublabels = []
+        for rows, g in zip(datasets, groups):
+            oz = get_tf(rows, "ozaki2_int8")
+            blt = get_tf(rows, "native_blaslt")
+            nat = get_tf(rows, "native_blas")
+            if blt > 0:
+                base, bname = blt, "vs. hipBLASLt"
+            else:
+                base, bname = nat, "vs. cuBLAS" if "9070" not in g else "vs. rocBLAS"
+            speedups.append(oz / base if base > 0 else 0.0)
+            sublabels.append(f"{g}\n({bname})")
+
+        x = np.arange(len(groups))
+        colors = ["#1f77b4" if s >= 1.0 else "#8c96a0" for s in speedups]
+        bars = ax.bar(x, speedups, width=0.48, color=colors, edgecolor="black", linewidth=0.6, zorder=3)
+        ax.axhline(1.0, color="#d62728", linestyle="--", linewidth=1.3, zorder=2, label="1.0× (Native BLAS parity)")
+
+        ymax = max(max(speedups, default=1.0), 1.2)
+        for bar, s in zip(bars, speedups):
+            ax.text(bar.get_x() + bar.get_width() / 2, s + ymax * 0.025, f"{s:.2f}×",
+                    ha="center", va="bottom", fontsize=9.2, fontweight="bold",
+                    color="#1f77b4" if s >= 1.0 else "#444444")
+
+        ax.set_xticks(x)
+        ax.set_xticklabels(sublabels)
+        ax.set_ylabel("Speedup [×] (Ozaki II / Best Native)")
+        ax.set_title(title)
+        ax.grid(axis="y", linestyle=":", alpha=0.6, zorder=0)
+        ax.set_ylim(0, ymax * 1.18)
+        ax.legend(frameon=True, loc="upper right")
+
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=220)
+    plt.close(fig)
+    print(f"Wrote {out_path}")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Plot Ozaki II GPU benchmark CSVs.")
     ap.add_argument("--prefix", required=True, help="Primary result prefix (e.g. results/rx9070xt)")
@@ -356,6 +411,7 @@ def main():
 
     if len(datasets) >= 2:
         plot_gpu_comparison(datasets, out_dir / "gpu_comparison.png")
+        plot_speedup_comparison(datasets, out_dir / "speedup_comparison.png")
 
 
 if __name__ == "__main__":
