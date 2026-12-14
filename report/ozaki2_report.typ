@@ -67,16 +67,19 @@ In GPU programming courses, `cuBLAS` / `rocBLAS` is treated as the roofline gold
 
 However, the classical roofline implicitly assumes that an IEEE FP32 (or FP64) GEMM must execute on the FP32 (or FP64) floating-point pipeline. Modern GPUs instead devote an order of magnitude more silicon to *low-precision matrix units* (INT8 Tensor Cores / RDNA4 WMMA, and on the newest AI GPUs increasingly FP8/FP6/FP4 [2]):
 
-#align(center, table(
-  columns: 6,
-  align: (left, right, right, right, right, right),
-  stroke: 0.4pt + luma(175),
-  inset: 4.5pt,
-  [*GPU*], [*FP64 Peak*], [*FP32 Peak*], [*INT8 Peak*], [*Ozaki II FP64 Ceiling* ($Q=16$)], [*Ozaki II FP32 Ceiling* ($Q=8$)],
-  [AMD RX 9070 XT (`gfx1201`)], [1.5 TFLOPS], [48.7 TFLOPS#super[\*]], [389 TOPS], [*24.3 TFLOPS* (16× FP64)], [*48.6 TFLOPS* (≈ FP32)],
-  [NVIDIA A30 (`sm_80`)], [10.3 TFLOPS], [10.3 TFLOPS], [330 TOPS], [*20.6 TFLOPS* (2.0× FP64)], [*41.3 TFLOPS* (4.0× FP32)],
-  [NVIDIA GTX 1080 Ti (`sm_61`)], [0.35 TFLOPS], [11.3 TFLOPS], [45.4 TOPS#super[†]], [*2.84 TFLOPS* (8.0× FP64)], [5.68 TFLOPS (0.5× FP32)],
-))
+#align(center, {
+  set text(size: 8.9pt)
+  table(
+    columns: 6,
+    align: (left, right, right, right, right, right),
+    stroke: 0.4pt + luma(175),
+    inset: (x: 4.0pt, y: 3.8pt),
+    [*GPU*], [*FP64 Peak*], [*FP32 Peak*], [*INT8 Peak*], [*Ozaki II FP64* \ ($Q=16$)], [*Ozaki II FP32* \ ($Q=8$)],
+    [AMD RX 9070 XT (`gfx1201`)], [1.5 TF], [48.7 TF#super[\*]], [389 TOPS], [*24.3 TF* (16× FP64)], [*48.6 TF* (≈~FP32)],
+    [NVIDIA A30 (`sm_80`)], [10.3 TF], [10.3 TF], [330 TOPS], [*20.6 TF* (2.0× FP64)], [*41.3 TF* (4.0× FP32)],
+    [NVIDIA GTX 1080 Ti (`sm_61`)], [0.35 TF], [11.3 TF], [45.4 TOPS#super[†]], [*2.84 TF* (8.0× FP64)], [5.68 TF (0.5× FP32)],
+  )
+})
 #text(size: 8.1pt, fill: luma(90))[#super[\*] RX 9070 XT dual-issue FP32 peak is 48.7 TFLOPS (measured: `rocblas_sgemm` fallback = 15.6–16.0 TFLOPS; tuned `hipBLASLt` FP32 = 28.3–30.5 TFLOPS). On NVIDIA A30, strict IEEE FP32 (`cublasSgemm`, non-TF32) and FP64 Tensor Cores (`cublasDgemm`) both peak at 10.32 TFLOPS; A30 INT8 boost spec is 330 TOPS dense (165 W TDP). #super[†] Pascal `sm_61` has no Tensor Cores, but executes 4-way INT8 dot products (`DP4A`) at 4× FP32 rate on regular CUDA cores (stock boost spec 1582 MHz; measured boost up to 1733–1936 MHz).]
 
 *Research question.* By recasting one IEEE FP32 or FP64 GEMM into $Q$ exact INT8 GEMMs ($Q = 8$ for FP32, $Q = 15$–$16$ for FP64) with $O(n^2)$ pre-/post-processing, Ozaki Scheme II [1] *switches the active hardware roof* from the FP32/FP64 pipeline to the INT8 matrix-core pipeline. Can a minimal single-source implementation actually surpass `cublasSgemm` and the A30's physical FP32 hardware roof, and what are the real accuracy, power, and architectural trade-offs?
@@ -122,22 +125,25 @@ All three GPUs ran the same single-source benchmark `ozaki2_bench.cu`, compiled 
   caption: [Relative Frobenius error on NVIDIA A30. `cuBLAS TF32` sits at $2.9 times 10^(-4)$ (10-bit mantissa), whereas Ozaki II FP32 preserves full 24-bit IEEE precision and is 3.0×–5.2× more accurate than `cublasSgemm`.],
 )
 
-#block(breakable: false, align(center, table(
-  columns: 8,
-  align: (right, left, right, right, right, right, right, right),
-  stroke: 0.4pt + luma(175),
-  inset: 4.0pt,
-  [*$N$*], [*Precision*], [*cuBLAS BLAS*], [*cuBLAS TF32*], [*Ozaki II (INT8)*], [*vs. cuBLAS*], [*Err $N(0,1)$ (cuBLAS / Oz2)*], [*Err Skewed (cuBLAS / Oz2)*],
-  [1024], [FP32], [5.78 TF], [19.91 TF], [3.57 TF], [0.62×], [3.3e-7 / *2.0e-7*], [*3.3e-7* / 5.4e-7],
-  [2048], [FP32], [5.87 TF], [34.30 TF], [*7.04 TF*], [*1.20×*], [8.1e-7 / *2.1e-7*], [7.8e-7 / *5.3e-7*],
-  [4096], [FP32], [6.42 TF], [45.06 TF], [*9.75 TF*], [*1.52×*], [1.1e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
-  [8192], [FP32], [9.53 TF], [58.43 TF], [*15.87 TF*], [*1.67×*], [8.2e-7 / *3.2e-7*], [7.8e-7 / *6.1e-7*],
-  [12288], [FP32], [9.43 TF], [54.26 TF], [*16.07 TF*], [*1.70×*], [9.9e-7 / *3.4e-7*], [1.0e-6 / *6.4e-7*],
-  [1024], [FP64], [8.61 TF], [N/A], [2.23 TF], [0.26×], [1.1e-15 / *3.7e-16*], [*1.1e-15* / 1.2e-15],
-  [4096], [FP64], [6.53 TF], [N/A], [4.44 TF], [0.68×], [2.1e-15 / *4.4e-16*], [2.1e-15 / *1.5e-15*],
-  [8192], [FP64], [8.56 TF], [N/A], [7.17 TF], [0.84×], [3.1e-15 / *4.9e-16*], [3.1e-15 / *1.6e-15*],
-  [12288], [FP64], [8.59 TF], [N/A], [7.51 TF], [0.87×], [3.7e-15 / *5.8e-16*], [3.6e-15 / *1.5e-15*],
-)))
+#block(breakable: false, width: 100%, align(center, {
+  set text(size: 8.7pt)
+  table(
+    columns: 8,
+    align: (right, left, right, right, right, right, right, right),
+    stroke: 0.4pt + luma(175),
+    inset: (x: 3.6pt, y: 3.5pt),
+    [*$N$*], [*Prec.*], [*cuBLAS*], [*TF32*], [*Ozaki II*], [*vs. cuBLAS*], [*Err $N(0,1)$* \ *(cuBLAS / Oz2)*], [*Err Skewed* \ *(cuBLAS / Oz2)*],
+    [1024], [FP32], [5.78 TF], [19.91 TF], [3.57 TF], [0.62×], [3.3e-7 / *2.0e-7*], [*3.3e-7* / 5.4e-7],
+    [2048], [FP32], [5.87 TF], [34.30 TF], [*7.04 TF*], [*1.20×*], [8.1e-7 / *2.1e-7*], [7.8e-7 / *5.3e-7*],
+    [4096], [FP32], [6.42 TF], [45.06 TF], [*9.75 TF*], [*1.52×*], [1.1e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
+    [8192], [FP32], [9.53 TF], [58.43 TF], [*15.87 TF*], [*1.67×*], [8.2e-7 / *3.2e-7*], [7.8e-7 / *6.1e-7*],
+    [12288], [FP32], [9.43 TF], [54.26 TF], [*16.07 TF*], [*1.70×*], [9.9e-7 / *3.4e-7*], [1.0e-6 / *6.4e-7*],
+    [1024], [FP64], [8.61 TF], [N/A], [2.23 TF], [0.26×], [1.1e-15 / *3.7e-16*], [*1.1e-15* / 1.2e-15],
+    [4096], [FP64], [6.53 TF], [N/A], [4.44 TF], [0.68×], [2.1e-15 / *4.4e-16*], [2.1e-15 / *1.5e-15*],
+    [8192], [FP64], [8.56 TF], [N/A], [7.17 TF], [0.84×], [3.1e-15 / *4.9e-16*], [3.1e-15 / *1.6e-15*],
+    [12288], [FP64], [8.59 TF], [N/A], [7.51 TF], [0.87×], [3.7e-15 / *5.8e-16*], [3.6e-15 / *1.5e-15*],
+  )
+}))
 
 #figure(
   image("figures/phase_breakdown_second.png", width: 95%),
@@ -164,21 +170,24 @@ All three GPUs ran the same single-source benchmark `ozaki2_bench.cu`, compiled 
 )
 
 #block(breakable: false)[
-#align(center, table(
-  columns: 8,
-  align: (right, left, right, right, right, right, right, right),
-  stroke: 0.4pt + luma(175),
-  inset: 4.0pt,
-  [*$N$*], [*Precision*], [*rocBLAS*], [*hipBLASLt*], [*Ozaki II (INT8)*], [*vs. rocBLAS*], [*Err $N(0,1)$ (Nat / Oz2)*], [*Err Skewed (Nat / Oz2)*],
-  [1024], [FP32], [4.67 TF], [8.32 TF], [3.52 TF], [0.75×], [5.8e-7 / *2.0e-7*], [5.6e-7 / *5.4e-7*],
-  [4096], [FP32], [15.95 TF], [28.34 TF], [*17.51 TF*], [*1.10×*], [1.2e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
-  [8192], [FP32], [15.78 TF], [30.49 TF], [*22.18 TF*], [*1.41×*], [1.6e-6 / *3.2e-7*], [1.6e-6 / *6.1e-7*],
-  [12288], [FP32], [15.63 TF], [29.50 TF], [*24.00 TF*], [*1.54×*], [2.0e-6 / *3.4e-7*], [2.0e-6 / *6.4e-7*],
-  [2048], [FP64], [0.81 TF], [0.78 TF], [*5.74 TF*], [*7.12×*], [1.5e-15 / *4.0e-16*], [1.5e-15 / *1.4e-15*],
-  [4096], [FP64], [0.81 TF], [0.84 TF], [*7.81 TF*], [*9.58×*], [2.1e-15 / *4.4e-16*], [2.1e-15 / *1.5e-15*],
-  [8192], [FP64], [0.85 TF], [0.87 TF], [*9.90 TF*], [*11.62×*], [3.0e-15 / *4.9e-16*], [3.0e-15 / *1.6e-15*],
-  [12288], [FP64], [0.85 TF], [0.88 TF], [*11.27 TF*], [*13.19×*], [3.7e-15 / *5.8e-16*], [3.7e-15 / *1.5e-15*],
-))
+#align(center, {
+  set text(size: 8.7pt)
+  table(
+    columns: 8,
+    align: (right, left, right, right, right, right, right, right),
+    stroke: 0.4pt + luma(175),
+    inset: (x: 3.6pt, y: 3.5pt),
+    [*$N$*], [*Prec.*], [*rocBLAS*], [*hipBLASLt*], [*Ozaki II*], [*vs. rocBLAS*], [*Err $N(0,1)$* \ *(Nat / Oz2)*], [*Err Skewed* \ *(Nat / Oz2)*],
+    [1024], [FP32], [4.67 TF], [8.32 TF], [3.52 TF], [0.75×], [5.8e-7 / *2.0e-7*], [5.6e-7 / *5.4e-7*],
+    [4096], [FP32], [15.95 TF], [28.34 TF], [*17.51 TF*], [*1.10×*], [1.2e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
+    [8192], [FP32], [15.78 TF], [30.49 TF], [*22.18 TF*], [*1.41×*], [1.6e-6 / *3.2e-7*], [1.6e-6 / *6.1e-7*],
+    [12288], [FP32], [15.63 TF], [29.50 TF], [*24.00 TF*], [*1.54×*], [2.0e-6 / *3.4e-7*], [2.0e-6 / *6.4e-7*],
+    [2048], [FP64], [0.81 TF], [0.78 TF], [*5.74 TF*], [*7.12×*], [1.5e-15 / *4.0e-16*], [1.5e-15 / *1.4e-15*],
+    [4096], [FP64], [0.81 TF], [0.84 TF], [*7.81 TF*], [*9.58×*], [2.1e-15 / *4.4e-16*], [2.1e-15 / *1.5e-15*],
+    [8192], [FP64], [0.85 TF], [0.87 TF], [*9.90 TF*], [*11.62×*], [3.0e-15 / *4.9e-16*], [3.0e-15 / *1.6e-15*],
+    [12288], [FP64], [0.85 TF], [0.88 TF], [*11.27 TF*], [*13.19×*], [3.7e-15 / *5.8e-16*], [3.7e-15 / *1.5e-15*],
+  )
+})
 #text(size: 8.1pt, fill: luma(90))[Note: Unlike FP32 (where `hipBLASLt` ships 140 KB tuned dual-issue kernels), `hipBLASLt` ships only a single generic 13–17 KB FP64 kernel (`found = 1`) for `gfx1201`, and both `rocBLAS` and `hipBLASLt` hit the same 1/32-rate RDNA4 FP64 vector hardware ceiling (0.85–0.88 TFLOPS sustained, with no FP64 WMMA instructions).]
 ]
 
@@ -197,22 +206,25 @@ To test how far the method reaches on older, widely affordable hardware without 
   caption: [Measured FP32 and FP64 throughput on NVIDIA GTX 1080 Ti (`sm_61`, zero Tensor Cores). On FP32, `cublasSgemm` wins easily (11.07 TF vs. 5.00 TF) because `DP4A` is only 4× FP32 and $Q = 8$. On FP64, runtime `NN` layout selection lets Ozaki II scale smoothly all the way to 2.40 TFLOPS at $N = 12288$ (5.91× `cublasDgemm`).],
 )
 
-#block(breakable: false, align(center, table(
-  columns: 7,
-  align: (right, left, right, right, right, right, right),
-  stroke: 0.4pt + luma(175),
-  inset: 4.0pt,
-  [*$N$*], [*Precision*], [*cuBLAS*], [*Ozaki II (`DP4A`)*], [*vs. cuBLAS*], [*Err $N(0,1)$ (cuBLAS / Oz2)*], [*Err Skewed (cuBLAS / Oz2)*],
-  [2048], [FP32], [*8.70 TF*], [3.12 TF], [0.36×], [8.1e-7 / *2.1e-7*], [7.8e-7 / *5.3e-7*],
-  [4096], [FP32], [*9.17 TF*], [4.52 TF], [0.49×], [1.2e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
-  [8192], [FP32], [*9.81 TF*], [4.95 TF], [0.50×], [1.6e-6 / *3.2e-7*], [1.6e-6 / *6.1e-7*],
-  [12288], [FP32], [*11.07 TF*], [5.00 TF], [0.45×], [2.0e-6 / *3.4e-7*], [2.0e-6 / *6.4e-7*],
-  [1024], [FP64], [0.31 TF], [*1.02 TF*], [*3.30×*], [1.1e-15 / *3.7e-16*], [1.1e-15 / *1.2e-15*],
-  [2048], [FP64], [0.37 TF], [*1.69 TF*], [*4.56×*], [1.5e-15 / *4.0e-16*], [1.4e-15 / *1.4e-15*],
-  [4096], [FP64], [0.40 TF], [*2.01 TF*], [*4.99×*], [2.1e-15 / *4.4e-16*], [2.1e-15 / *1.5e-15*],
-  [8192], [FP64], [0.41 TF], [*2.34 TF*], [*5.75×*], [3.1e-15 / *4.9e-16*], [3.1e-15 / *1.6e-15*],
-  [12288], [FP64], [0.41 TF], [*2.40 TF*], [*5.91×*], [3.7e-15 / *5.8e-16*], [3.6e-15 / *1.5e-15*],
-)))
+#block(breakable: false, width: 100%, align(center, {
+  set text(size: 8.7pt)
+  table(
+    columns: 7,
+    align: (right, left, right, right, right, right, right),
+    stroke: 0.4pt + luma(175),
+    inset: (x: 4.0pt, y: 3.5pt),
+    [*$N$*], [*Prec.*], [*cuBLAS*], [*Ozaki II (`DP4A`)*], [*vs. cuBLAS*], [*Err $N(0,1)$* \ *(cuBLAS / Oz2)*], [*Err Skewed* \ *(cuBLAS / Oz2)*],
+    [2048], [FP32], [*8.70 TF*], [3.12 TF], [0.36×], [8.1e-7 / *2.1e-7*], [7.8e-7 / *5.3e-7*],
+    [4096], [FP32], [*9.17 TF*], [4.52 TF], [0.49×], [1.2e-6 / *2.2e-7*], [1.1e-6 / *5.8e-7*],
+    [8192], [FP32], [*9.81 TF*], [4.95 TF], [0.50×], [1.6e-6 / *3.2e-7*], [1.6e-6 / *6.1e-7*],
+    [12288], [FP32], [*11.07 TF*], [5.00 TF], [0.45×], [2.0e-6 / *3.4e-7*], [2.0e-6 / *6.4e-7*],
+    [1024], [FP64], [0.31 TF], [*1.02 TF*], [*3.30×*], [1.1e-15 / *3.7e-16*], [1.1e-15 / *1.2e-15*],
+    [2048], [FP64], [0.37 TF], [*1.69 TF*], [*4.56×*], [1.5e-15 / *4.0e-16*], [1.4e-15 / *1.4e-15*],
+    [4096], [FP64], [0.40 TF], [*2.01 TF*], [*4.99×*], [2.1e-15 / *4.4e-16*], [2.1e-15 / *1.5e-15*],
+    [8192], [FP64], [0.41 TF], [*2.34 TF*], [*5.75×*], [3.1e-15 / *4.9e-16*], [3.1e-15 / *1.6e-15*],
+    [12288], [FP64], [0.41 TF], [*2.40 TF*], [*5.91×*], [3.7e-15 / *5.8e-16*], [3.6e-15 / *1.5e-15*],
+  )
+}))
 
 #boxnote[
   *Headline findings on GTX 1080 Ti (`sm_61`).*
